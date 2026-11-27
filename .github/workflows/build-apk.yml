@@ -6,6 +6,9 @@ on:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -26,12 +29,33 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v3
 
+      - name: Compute monotonic build metadata
+        id: meta
+        run: |
+          BUILD_NUM=$((100 + GITHUB_RUN_NUMBER))
+          VER_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          echo "BUILD_NUMBER=${BUILD_NUM}" >> $GITHUB_ENV
+          echo "VERSION_NAME=${VER_NAME}" >> $GITHUB_ENV
+          echo "APK_NAME=ScreenCastTV-v${VER_NAME}-build${BUILD_NUM}.apk" >> $GITHUB_ENV
+
       - name: Build Debug APK
         run: ./gradlew assembleDebug --no-daemon
+
+      - name: Rename APK with version and build number
+        run: cp app/build/outputs/apk/debug/app-debug.apk "${{ env.APK_NAME }}"
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ScreenCastTV-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ${{ env.APK_NAME }}
+          path: ${{ env.APK_NAME }}
           retention-days: 30
+
+      - name: Publish GitHub Release for In-App Updater
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ env.BUILD_NUMBER }}
+          name: v${{ env.VERSION_NAME }} (build ${{ env.BUILD_NUMBER }})
+          body: "Automated build ${{ env.BUILD_NUMBER }} from commit ${{ github.sha }}"
+          files: ${{ env.APK_NAME }}
+          make_latest: true

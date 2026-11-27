@@ -12,17 +12,27 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.util.DisplayMetrics
+import android.view.View
 import android.view.WindowManager
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.screencast.tv.databinding.ActivityMainBinding
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.io.File
 import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private var isCasting = false
+    private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var pendingUpdateInfo: AppUpdater.UpdateInfo? = null
+    private var pendingInstallApk: File? = null
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -55,6 +65,9 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        binding.tvVersion.text =
+            "Versione: ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})"
+
         refreshIpAddress()
         updateUiState("Pronto. Attiva Hotspot e connetti la TV.")
 
@@ -67,6 +80,28 @@ class MainActivity : AppCompatActivity() {
                 stopCastService()
             } else {
                 checkPermissionsAndStart()
+            }
+        }
+
+        binding.btnUpdate.setOnClickListener {
+            val readyUpdate = pendingUpdateInfo
+            if (readyUpdate != null && readyUpdate.isUpdateAvailable) {
+                startUpdateDownload(readyUpdate)
+            } else {
+                checkForUpdates()
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val pendingFile = pendingInstallApk
+        if (pendingFile != null && pendingFile.exists()) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                packageManager.canRequestPackageInstalls()
+            ) {
+                pendingInstallApk = null
+                AppUpdater.installApk(this, pendingFile)
             }
         }
     }
@@ -87,6 +122,85 @@ class MainActivity : AppCompatActivity() {
         try {
             unregisterReceiver(statusReceiver)
         } catch (_: Exception) {}
+    }
+
+    override fun onDestroy() {
+        uiScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun checkForUpdates() {
+        binding.btnUpdate.isEnabled = false
+        binding.progressBarUpdate.visibility = View.VISIBLE
+        binding.progressBarUpdate.isIndeterminate = true
+        binding.tvUpdateStatus.text = "Controllo build su GitHub..."
+
+        uiScope.launch {
+            val result = AppUpdater.checkForUpdate()
+            binding.progressBarUpdate.isIndeterminate = false
+            binding.btnUpdate.isEnabled = true
+
+            result.onSuccess { info ->
+                if (info.isUpdateAvailable) {
+                    pendingUpdateInfo = info
+                    binding.progressBarUpdate.progress = 0
+                    binding.btnUpdate.text =
+                        "Scarica e Aggiorna (build ${info.buildNumber})"
+                    binding.tvUpdateStatus.text =
+                        "Nuova versione disponibile: ${info.versionName} (attuale build ${BuildConfig.VERSION_CODE})"
+                } else {
+                    pendingUpdateInfo = null
+                    binding.progressBarUpdate.visibility = View.GONE
+                    binding.btnUpdate.text = "Verifica Aggiornamenti"
+                    binding.tvUpdateStatus.text =
+                        "App già aggiornata (build ${BuildConfig.VERSION_CODE} >= remota ${info.buildNumber})"
+                }
+            }.onFailure { err ->
+                binding.progressBarUpdate.visibility = View.GONE
+                binding.tvUpdateStatus.text = "Errore controllo: ${err.message}"
+            }
+        }
+    }
+
+    private fun startUpdateDownload(info: AppUpdater.UpdateInfo) {
+        if (info.buildNumber <= BuildConfig.VERSION_CODE) {
+            binding.tvUpdateStatus.text = "Build remota non superiore a quella installata"
+            return
+        }
+
+        binding.btnUpdate.isEnabled = false
+        binding.progressBarUpdate.visibility = View.VISIBLE
+        binding.progressBarUpdate.isIndeterminate = false
+        binding.progressBarUpdate.progress = 0
+        binding.tvUpdateStatus.text = "Download aggiornamento: 0%"
+
+        uiScope.launch {
+            val downloadResult = AppUpdater.downloadApk(
+                context = applicationContext,
+                apkUrl = info.apkUrl,
+                onProgress = { pct ->
+                    binding.progressBarUpdate.progress = pct
+                    binding.tvUpdateStatus.text = "Download aggiornamento: $pct%"
+                }
+            )
+
+            binding.btnUpdate.isEnabled = true
+            downloadResult.onSuccess { apkFile ->
+                pendingUpdateInfo = null
+                binding.btnUpdate.text = "Verifica Aggiornamenti"
+                val started = AppUpdater.installApk(this@MainActivity, apkFile)
+                if (started) {
+                    binding.tvUpdateStatus.text =
+                        "Installer avviato per build ${info.buildNumber}"
+                } else {
+                    pendingInstallApk = apkFile
+                    binding.tvUpdateStatus.text =
+                        "Consenti 'Installa app sconosciute', poi torna qui"
+                }
+            }.onFailure { err ->
+                binding.tvUpdateStatus.text = "Errore download: ${err.message}"
+            }
+        }
     }
 
     private fun refreshIpAddress() {
@@ -119,7 +233,7 @@ class MainActivity : AppCompatActivity() {
         val (targetW, targetH, bitrate) = when (binding.rgQuality.checkedRadioButtonId) {
             R.id.rbNative -> Triple(even(nativeW), even(nativeH), 14_000_000)
             R.id.rbHd -> scaleToMaxSide(nativeW, nativeH, 1280, 5_000_000)
-            else -> scaleToMaxSide(nativeW, nativeH, 1920, 10_000_000) // FHD default
+            else -> scaleToMaxSide(nativeW, nativeH, 1920, 10_000_000)
         }
 
         val mode = when (binding.rgMode.checkedRadioButtonId) {
