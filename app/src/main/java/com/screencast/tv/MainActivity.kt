@@ -237,7 +237,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val mode = when (binding.rgMode.checkedRadioButtonId) {
-            R.id.rbWebRtc -> "webrtc"
+            R.id.rbH264 -> "h264"
             R.id.rbMjpeg -> "mjpeg"
             else -> "auto"
         }
@@ -257,7 +257,7 @@ class MainActivity : AppCompatActivity() {
         }
         ContextCompat.startForegroundService(this, intent)
         isCasting = true
-        updateUiState("Avvio server ${targetW}x${targetH} @ ${fps}fps...")
+        updateUiState("Avvio trasmissione ${targetW}x${targetH} @ ${fps}fps...")
     }
 
     private fun stopCastService() {

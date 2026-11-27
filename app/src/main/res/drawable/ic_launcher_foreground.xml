@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer screen frame (open at bottom-left, rounded corners) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M28,41 V34 A5,5 0 0,1 33,29 H75 A5,5 0 0,1 80,34 V74 A5,5 0 0,1 75,79 H58"
+        android:strokeWidth="5.2"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="butt"
+        android:strokeLineJoin="round" />
+
+    <!-- Outer wireless arc -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M26,48 A27,27 0 0,1 53,75"
+        android:strokeWidth="5.2"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="butt" />
+
+    <!-- Inner wireless arc -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M26,57.5 A17.5,17.5 0 0,1 43.5,75"
+        android:strokeWidth="5.2"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="butt" />
+
+    <!-- Corner broadcast dot -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M26,71.5 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0" />
+</vector>

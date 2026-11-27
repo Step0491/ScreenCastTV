@@ -63,9 +63,8 @@ dependencies {
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 
-    // WebRTC hardware-accelerated screen casting
-    implementation("io.getstream:stream-webrtc-android:1.2.2")
-
-    // Lightweight embedded WebSocket server for local signaling
+    // Lightweight embedded WebSocket server for fMP4 live streaming
     implementation("org.java-websocket:Java-WebSocket:1.5.6")
+
+    testImplementation("junit:junit:4.13.2")
 }

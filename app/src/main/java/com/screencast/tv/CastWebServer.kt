@@ -11,6 +11,7 @@ import java.io.InputStreamReader
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -23,22 +24,20 @@ class CastWebServer(
 ) {
 
     interface Listener {
-        fun onClientHello(mode: String)
-        fun onWebRtcAnswer(sdp: String)
-        fun onWebRtcCandidate(sdpMid: String?, sdpMLineIndex: Int, candidate: String)
-        fun onClientDisconnected()
+        fun onH264ClientReady(client: WebSocket)
+        fun onMjpegClientConnected()
+        fun onClientDisconnected(remainingH264: Int, remainingMjpeg: Int)
     }
 
     private val running = AtomicBoolean(false)
     private var httpServerSocket: ServerSocket? = null
     private val httpExecutor = Executors.newCachedThreadPool()
     private val mjpegClients = CopyOnWriteArrayList<BufferedOutputStream>()
-    private var wsServer: SignalingWebSocketServer? = null
-    private var activeWsClient: WebSocket? = null
+    private val h264Clients = ConcurrentHashMap<WebSocket, Boolean>() // value = syncedWithKeyframe
+    private var wsServer: StreamWebSocketServer? = null
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
-
         startHttpServer()
         startWebSocketServer()
     }
@@ -57,18 +56,52 @@ class CastWebServer(
             } catch (_: Exception) {}
         }
         mjpegClients.clear()
+        h264Clients.clear()
 
         try {
             wsServer?.stop(500)
         } catch (_: Exception) {}
         wsServer = null
-        activeWsClient = null
     }
 
-    fun sendSignalingMessage(json: JSONObject) {
-        val client = activeWsClient
-        if (client != null && client.isOpen) {
-            client.send(json.toString())
+    fun sendH264InitToClient(client: WebSocket, codecString: String, initSegment: ByteArray) {
+        if (!client.isOpen) return
+        try {
+            val meta = JSONObject().apply {
+                put("type", "init")
+                put("codec", "video/mp4; codecs=\"$codecString\"")
+            }
+            client.send(meta.toString())
+            client.send(initSegment)
+            h264Clients[client] = false // wait for next IDR keyframe
+        } catch (_: Exception) {
+            h264Clients.remove(client)
+        }
+    }
+
+    fun broadcastH264Init(codecString: String, initSegment: ByteArray) {
+        for (client in h264Clients.keys) {
+            sendH264InitToClient(client, codecString, initSegment)
+        }
+    }
+
+    fun broadcastH264Segment(segmentBytes: ByteArray, isKeyFrame: Boolean) {
+        if (h264Clients.isEmpty()) return
+        for ((client, synced) in h264Clients) {
+            if (!client.isOpen) {
+                h264Clients.remove(client)
+                continue
+            }
+            val canSend = synced || isKeyFrame
+            if (!canSend) continue
+            if (!synced && isKeyFrame) {
+                h264Clients[client] = true
+            }
+            try {
+                client.send(segmentBytes)
+            } catch (_: Exception) {
+                h264Clients.remove(client)
+            }
         }
     }
 
@@ -97,6 +130,7 @@ class CastWebServer(
         }
         if (deadClients.isNotEmpty()) {
             mjpegClients.removeAll(deadClients.toSet())
+            listener.onClientDisconnected(h264Clients.size, mjpegClients.size)
         }
     }
 
@@ -124,7 +158,6 @@ class CastWebServer(
                 return
             }
 
-            // Drain HTTP headers
             var line = reader.readLine()
             while (!line.isNullOrEmpty()) {
                 line = reader.readLine()
@@ -145,20 +178,33 @@ class CastWebServer(
                     out.write(headers)
                     out.flush()
                     mjpegClients.add(out)
-                    listener.onClientHello("mjpeg")
+                    listener.onMjpegClientConnected()
                 }
 
-                else -> {
+                path == "/" || path.startsWith("/index") -> {
                     val htmlBytes = loadIndexHtml()
                     val headers = (
                         "HTTP/1.1 200 OK\r\n" +
                             "Content-Type: text/html; charset=utf-8\r\n" +
                             "Content-Length: ${htmlBytes.size}\r\n" +
-                            "Cache-Control: no-cache\r\n" +
+                            "Cache-Control: no-cache, no-store, must-revalidate\r\n" +
                             "Connection: close\r\n\r\n"
                         ).toByteArray(Charsets.US_ASCII)
                     out.write(headers)
                     out.write(htmlBytes)
+                    out.flush()
+                    socket.close()
+                }
+
+                else -> {
+                    val body = "Not Found".toByteArray(Charsets.US_ASCII)
+                    val headers = (
+                        "HTTP/1.1 404 Not Found\r\n" +
+                            "Content-Length: ${body.size}\r\n" +
+                            "Connection: close\r\n\r\n"
+                        ).toByteArray(Charsets.US_ASCII)
+                    out.write(headers)
+                    out.write(body)
                     out.flush()
                     socket.close()
                 }
@@ -175,61 +221,42 @@ class CastWebServer(
     }
 
     private fun startWebSocketServer() {
-        wsServer = SignalingWebSocketServer(InetSocketAddress(wsPort)).apply {
+        wsServer = StreamWebSocketServer(InetSocketAddress(wsPort)).apply {
             isReuseAddr = true
             start()
         }
     }
 
-    private inner class SignalingWebSocketServer(
+    private inner class StreamWebSocketServer(
         address: InetSocketAddress
     ) : WebSocketServer(address) {
 
         override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
-            activeWsClient = conn
+            h264Clients[conn] = false
+            listener.onH264ClientReady(conn)
         }
 
         override fun onClose(conn: WebSocket, code: Int, reason: String, remote: Boolean) {
-            if (activeWsClient == conn) {
-                activeWsClient = null
-                listener.onClientDisconnected()
-            }
+            h264Clients.remove(conn)
+            listener.onClientDisconnected(h264Clients.size, mjpegClients.size)
         }
 
         override fun onMessage(conn: WebSocket, message: String) {
             try {
                 val json = JSONObject(message)
-                when (json.optString("type")) {
-                    "hello" -> {
-                        val mode = json.optString("mode", "webrtc")
-                        listener.onClientHello(mode)
-                    }
-                    "answer" -> {
-                        val sdp = json.optString("sdp")
-                        if (sdp.isNotEmpty()) {
-                            listener.onWebRtcAnswer(sdp)
-                        }
-                    }
-                    "candidate" -> {
-                        val sdpMid = json.optString("sdpMid", "")
-                        val sdpMLineIndex = json.optInt("sdpMLineIndex", 0)
-                        val candidate = json.optString("candidate")
-                        if (candidate.isNotEmpty()) {
-                            listener.onWebRtcCandidate(sdpMid, sdpMLineIndex, candidate)
-                        }
-                    }
+                if (json.optString("type") == "switch_mjpeg") {
+                    h264Clients.remove(conn)
+                    conn.close()
                 }
-            } catch (_: Exception) {
-                // Ignore malformed signaling payload
-            }
+            } catch (_: Exception) {}
         }
 
         override fun onError(conn: WebSocket?, ex: Exception?) {
-            // Handled by connection lifecycle
+            if (conn != null) {
+                h264Clients.remove(conn)
+            }
         }
 
-        override fun onStart() {
-            // Ready to accept local TV signaling connections
-        }
+        override fun onStart() {}
     }
 }

@@ -31,7 +31,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:text="1. Attiva Hotspot Wi-Fi sul telefono e connetti la TV.\n2. Apri questo indirizzo sul browser della TV:"
+            android:text="1. Attiva Hotspot Wi-Fi sul telefono e connetti la TV.\n2. Apri questo indirizzo SOLO sul browser della TV (non sul telefono, per evitare l'effetto specchio):"
             android:textColor="#B0BEC5"
             android:textSize="14sp" />
 
@@ -106,7 +106,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:checked="true"
-            android:text="60 FPS (solo WebRTC; altrimenti 30 FPS)"
+            android:text="60 FPS (solo H.264; altrimenti 30 FPS)"
             android:textColor="#E0E0E0" />
 
         <TextView
@@ -129,14 +129,14 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:checked="true"
-                android:text="Auto (WebRTC FHD + Fallback MJPEG)"
+                android:text="Auto (H.264 FHD + Fallback MJPEG)"
                 android:textColor="#E0E0E0" />
 
             <RadioButton
-                android:id="@+id/rbWebRtc"
+                android:id="@+id/rbH264"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Solo WebRTC (Latenza minima)"
+                android:text="Solo H.264 FHD (Hardware / MSE)"
                 android:textColor="#E0E0E0" />
 
             <RadioButton

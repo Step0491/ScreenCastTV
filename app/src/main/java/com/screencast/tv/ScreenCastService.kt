@@ -8,9 +8,16 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
+import org.java_websocket.WebSocket
 
 class ScreenCastService : Service() {
 
@@ -26,7 +33,7 @@ class ScreenCastService : Service() {
         const val EXTRA_DENSITY = "density"
         const val EXTRA_FPS = "fps"
         const val EXTRA_BITRATE = "bitrate"
-        const val EXTRA_MODE = "mode" // "auto", "webrtc", "mjpeg"
+        const val EXTRA_MODE = "mode" // "auto", "h264", "mjpeg"
         const val EXTRA_STATUS_TEXT = "status_text"
         const val EXTRA_IS_RUNNING = "is_running"
 
@@ -35,11 +42,11 @@ class ScreenCastService : Service() {
     }
 
     private var webServer: CastWebServer? = null
-    private var webRtcCaster: WebRtcCaster? = null
+    private var mediaProjection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var h264Caster: H264Caster? = null
     private var mjpegCaster: MjpegCaster? = null
 
-    private var resultCode: Int = 0
-    private var resultData: Intent? = null
     private var targetWidth: Int = 1920
     private var targetHeight: Int = 1080
     private var densityDpi: Int = 320
@@ -47,6 +54,7 @@ class ScreenCastService : Service() {
     private var targetBitrate: Int = 10_000_000
     private var preferredMode: String = "auto"
     private var activeEngine: String? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -57,11 +65,12 @@ class ScreenCastService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
+
             ACTION_START -> {
                 startForegroundNotification()
-                resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
                 @Suppress("DEPRECATION")
-                resultData = intent.getParcelableExtra(EXTRA_RESULT_DATA)
+                val resultData: Intent? = intent.getParcelableExtra(EXTRA_RESULT_DATA)
                 targetWidth = intent.getIntExtra(EXTRA_WIDTH, 1920)
                 targetHeight = intent.getIntExtra(EXTRA_HEIGHT, 1080)
                 densityDpi = intent.getIntExtra(EXTRA_DENSITY, 320)
@@ -75,7 +84,7 @@ class ScreenCastService : Service() {
                     return START_NOT_STICKY
                 }
 
-                startServer()
+                startProjectionAndServer(resultCode, resultData)
             }
         }
         return START_NOT_STICKY
@@ -109,7 +118,7 @@ class ScreenCastService : Service() {
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("ScreenCast TV attivo")
             .setContentText("Apri http://${NetworkUtils.getLocalIpAddress()}:8080 sulla TV")
-            .setSmallIcon(android.R.drawable.ic_menu_share)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentIntent(openAppIntent)
             .addAction(android.R.drawable.ic_media_pause, "Ferma", stopIntent)
             .setOngoing(true)
@@ -126,98 +135,152 @@ class ScreenCastService : Service() {
         }
     }
 
-    private fun startServer() {
-        stopServerOnly()
+    private fun startProjectionAndServer(resultCode: Int, resultData: Intent) {
+        stopCasting()
+
+        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val projection = mpm.getMediaProjection(resultCode, resultData)
+        mediaProjection = projection
+
+        projection.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                emitStatus("Cattura schermo interrotta dal sistema", false)
+                stopCasting()
+                stopSelf()
+            }
+        }, mainHandler)
+
+        val initialEngine = if (preferredMode == "mjpeg") "mjpeg" else "h264"
+        val initialSurface = prepareEngine(initialEngine)
+        if (initialSurface == null) {
+            emitStatus("Impossibile avviare il codificatore video", false)
+            stopCasting()
+            stopSelf()
+            return
+        }
+
+        virtualDisplay = projection.createVirtualDisplay(
+            "ScreenCastTVDisplay",
+            targetWidth,
+            targetHeight,
+            densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            initialSurface,
+            null,
+            mainHandler
+        )
+
         val server = CastWebServer(
             context = applicationContext,
             httpPort = 8080,
             wsPort = 8081,
             listener = object : CastWebServer.Listener {
-                override fun onClientHello(mode: String) {
-                    val chosen = when (preferredMode) {
-                        "mjpeg" -> "mjpeg"
-                        "webrtc" -> "webrtc"
-                        else -> mode
+                override fun onH264ClientReady(client: WebSocket) {
+                    if (preferredMode == "mjpeg") {
+                        client.send("""{"type":"force_mjpeg"}""")
+                        return
                     }
-                    if (preferredMode == "mjpeg" && mode == "webrtc") {
-                        webServer?.sendSignalingMessage(
-                            org.json.JSONObject().put("type", "force_mjpeg")
+                    switchEngine("h264")
+                    val caster = h264Caster
+                    val initSeg = caster?.currentInitSegment
+                    if (caster != null && initSeg != null) {
+                        webServer?.sendH264InitToClient(client, caster.currentCodecString, initSeg)
+                    }
+                    caster?.requestSyncFrame()
+                    emitStatus("TV connessa in H.264 FHD (${targetWidth}x${targetHeight})", true)
+                }
+
+                override fun onMjpegClientConnected() {
+                    switchEngine("mjpeg")
+                    emitStatus("TV connessa in MJPEG (${targetWidth}x${targetHeight})", true)
+                }
+
+                override fun onClientDisconnected(remainingH264: Int, remainingMjpeg: Int) {
+                    if (remainingH264 == 0 && remainingMjpeg == 0) {
+                        emitStatus(
+                            "In attesa della TV su http://${NetworkUtils.getLocalIpAddress()}:8080",
+                            true
                         )
                     }
-                    startCaptureEngine(chosen)
-                }
-
-                override fun onWebRtcAnswer(sdp: String) {
-                    webRtcCaster?.setRemoteAnswer(sdp)
-                }
-
-                override fun onWebRtcCandidate(sdpMid: String?, sdpMLineIndex: Int, candidate: String) {
-                    webRtcCaster?.addRemoteCandidate(sdpMid, sdpMLineIndex, candidate)
-                }
-
-                override fun onClientDisconnected() {
-                    emitStatus("In attesa della TV su http://${NetworkUtils.getLocalIpAddress()}:8080", true)
                 }
             }
         )
         webServer = server
         server.start()
-        emitStatus("Server pronto. Apri l'URL sul browser della TV", true)
+        emitStatus("Server attivo. Apri http://${NetworkUtils.getLocalIpAddress()}:8080 sulla TV", true)
     }
 
     @Synchronized
-    private fun startCaptureEngine(engine: String) {
+    private fun switchEngine(engine: String) {
         if (activeEngine == engine) return
-        val data = resultData ?: return
+        val newSurface = prepareEngine(engine) ?: return
+        virtualDisplay?.surface = newSurface
+    }
 
-        // On Android 14+, MediaProjection token can only back one projection session at a time.
-        if (activeEngine != null) {
-            emitStatus("Riavvia la trasmissione per cambiare modalità", true)
-            return
-        }
-
-        activeEngine = engine
-        if (engine == "mjpeg") {
-            val caster = MjpegCaster(
-                context = applicationContext,
-                resultCode = resultCode,
-                resultData = data,
+    private fun prepareEngine(engine: String): android.view.Surface? {
+        return if (engine == "mjpeg") {
+            h264Caster?.stop()
+            h264Caster = null
+            val mjpeg = MjpegCaster(
                 width = targetWidth,
                 height = targetHeight,
-                densityDpi = densityDpi,
-                onFrame = { bytes -> webServer?.pushMjpegFrame(bytes) },
-                onStateChanged = { status -> emitStatus(status, true) }
+                onFrame = { jpegBytes -> webServer?.pushMjpegFrame(jpegBytes) }
             )
-            mjpegCaster = caster
-            caster.start()
+            val surface = mjpeg.start()
+            mjpegCaster = mjpeg
+            activeEngine = "mjpeg"
+            surface
         } else {
-            val caster = WebRtcCaster(
-                context = applicationContext,
-                resultData = data,
+            mjpegCaster?.stop()
+            mjpegCaster = null
+            val h264 = H264Caster(
                 width = targetWidth,
                 height = targetHeight,
                 fps = targetFps,
                 bitrateBps = targetBitrate,
-                sendSignaling = { json -> webServer?.sendSignalingMessage(json) },
-                onStateChanged = { status -> emitStatus(status, true) }
+                onInitSegment = { codec, initBytes ->
+                    webServer?.broadcastH264Init(codec, initBytes)
+                },
+                onMediaSegment = { segmentBytes, isKey ->
+                    webServer?.broadcastH264Segment(segmentBytes, isKey)
+                },
+                onError = { msg ->
+                    emitStatus(msg, true)
+                    switchEngine("mjpeg")
+                }
             )
-            webRtcCaster = caster
-            caster.start()
+            val surface = h264.start()
+            if (surface != null) {
+                h264Caster = h264
+                activeEngine = "h264"
+            }
+            surface
         }
     }
 
-    private fun stopServerOnly() {
+    @Synchronized
+    private fun stopCasting() {
         webServer?.stop()
         webServer = null
-    }
 
-    private fun stopCasting() {
-        webRtcCaster?.stop()
-        webRtcCaster = null
+        h264Caster?.stop()
+        h264Caster = null
+
         mjpegCaster?.stop()
         mjpegCaster = null
+
         activeEngine = null
-        stopServerOnly()
+
+        try {
+            virtualDisplay?.release()
+        } catch (_: Exception) {}
+        virtualDisplay = null
+
+        try {
+            mediaProjection?.stop()
+        } catch (_: Exception) {}
+        mediaProjection = null
+
         emitStatus("Trasmissione fermata", false)
     }
 
