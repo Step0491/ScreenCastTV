@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>ScreenCast TV Receiver</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+        html, body {
+            width: 100%;
+            height: 100%;
+            background-color: #000000;
+            color: #ffffff;
+            font-family: sans-serif;
+            overflow: hidden;
+        }
+        #stage {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: #000000;
+        }
+        #remoteVideo, #mjpegView {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            display: none;
+            background: #000000;
+        }
+        #hud {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            padding: 12px 18px;
+            border-radius: 8px;
+            background: rgba(15, 15, 20, 0.82);
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            font-size: 16px;
+            z-index: 10;
+            transition: opacity 0.4s ease;
+        }
+        #hud.hidden {
+            opacity: 0;
+            pointer-events: none;
+        }
+        #controls {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            z-index: 10;
+            display: flex;
+            gap: 10px;
+        }
+        button {
+            background: rgba(30, 136, 229, 0.85);
+            color: #ffffff;
+            border: none;
+            border-radius: 6px;
+            padding: 10px 16px;
+            font-size: 14px;
+            cursor: pointer;
+        }
+        button:hover {
+            background: rgba(30, 136, 229, 1);
+        }
+    </style>
+</head>
+<body>
+<div id="stage">
+    <video id="remoteVideo" autoplay playsinline muted></video>
+    <img id="mjpegView" alt="Screen Stream" />
+    <div id="hud">Inizializzazione ricevitore TV...</div>
+    <div id="controls">
+        <button id="btnFullscreen" onclick="toggleFullscreen()">Schermo Intero</button>
+        <button id="btnFallback" onclick="switchToMjpeg()">Modalità Compatibile (MJPEG)</button>
+    </div>
+</div>
+
+<script>
+    (function () {
+        var hud = document.getElementById('hud');
+        var videoEl = document.getElementById('remoteVideo');
+        var mjpegEl = document.getElementById('mjpegView');
+        var ws = null;
+        var pc = null;
+        var fallbackTimer = null;
+        var mode = 'init';
+        var hideHudTimer = null;
+
+        function setStatus(text, autoHide) {
+            hud.textContent = text;
+            hud.className = '';
+            if (hideHudTimer) {
+                clearTimeout(hideHudTimer);
+                hideHudTimer = null;
+            }
+            if (autoHide) {
+                hideHudTimer = setTimeout(function () {
+                    hud.className = 'hidden';
+                }, 3500);
+            }
+        }
+
+        window.toggleFullscreen = function () {
+            var el = document.documentElement;
+            if (!document.fullscreenElement) {
+                if (el.requestFullscreen) el.requestFullscreen();
+                else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+                else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+            }
+        };
+
+        window.switchToMjpeg = function () {
+            if (mode === 'mjpeg') return;
+            mode = 'mjpeg';
+            if (fallbackTimer) {
+                clearTimeout(fallbackTimer);
+                fallbackTimer = null;
+            }
+            if (pc) {
+                try { pc.close(); } catch (e) {}
+                pc = null;
+            }
+            videoEl.style.display = 'none';
+            mjpegEl.style.display = 'block';
+            setStatus('Connessione stream MJPEG compatibile...', false);
+
+            if (ws && ws.readyState === 1) {
+                ws.send(JSON.stringify({ type: 'hello', mode: 'mjpeg' }));
+            }
+            setTimeout(function () {
+                mjpegEl.src = '/mjpeg?t=' + Date.now();
+                setStatus('Stream MJPEG attivo', true);
+            }, 350);
+        };
+
+        function startWebRtc() {
+            mode = 'webrtc';
+            setStatus('Negoziazione WebRTC FHD in corso...', false);
+
+            var host = window.location.hostname || '192.168.43.1';
+            var wsUrl = 'ws://' + host + ':8081';
+
+            try {
+                ws = new WebSocket(wsUrl);
+            } catch (e) {
+                switchToMjpeg();
+                return;
+            }
+
+            fallbackTimer = setTimeout(function () {
+                if (mode === 'webrtc' && (!pc || pc.iceConnectionState !== 'connected')) {
+                    setStatus('WebRTC non risponde, passaggio a MJPEG...', false);
+                    switchToMjpeg();
+                }
+            }, 5000);
+
+            ws.onopen = function () {
+                ws.send(JSON.stringify({ type: 'hello', mode: 'webrtc' }));
+            };
+
+            ws.onerror = function () {
+                if (mode !== 'mjpeg') {
+                    switchToMjpeg();
+                }
+            };
+
+            ws.onmessage = function (event) {
+                var msg;
+                try {
+                    msg = JSON.parse(event.data);
+                } catch (e) {
+                    return;
+                }
+
+                if (msg.type === 'offer') {
+                    handleOffer(msg.sdp);
+                } else if (msg.type === 'candidate' && pc) {
+                    var cand = new RTCIceCandidate({
+                        sdpMid: msg.sdpMid,
+                        sdpMLineIndex: msg.sdpMLineIndex,
+                        candidate: msg.candidate
+                    });
+                    pc.addIceCandidate(cand).catch(function () {});
+                } else if (msg.type === 'force_mjpeg') {
+                    switchToMjpeg();
+                }
+            };
+        }
+
+        function handleOffer(sdp) {
+            var PeerConn = window.RTCPeerConnection || window.webkitRTCPeerConnection || window.mozRTCPeerConnection;
+            if (!PeerConn) {
+                switchToMjpeg();
+                return;
+            }
+
+            pc = new PeerConn({ iceServers: [] });
+
+            pc.ontrack = function (event) {
+                if (fallbackTimer) {
+                    clearTimeout(fallbackTimer);
+                    fallbackTimer = null;
+                }
+                mjpegEl.style.display = 'none';
+                videoEl.style.display = 'block';
+                if (event.streams && event.streams[0]) {
+                    videoEl.srcObject = event.streams[0];
+                } else {
+                    var stream = new MediaStream();
+                    stream.addTrack(event.track);
+                    videoEl.srcObject = stream;
+                }
+                videoEl.play().catch(function () {});
+                setStatus('WebRTC FHD connesso', true);
+            };
+
+            pc.onicecandidate = function (event) {
+                if (event.candidate && ws && ws.readyState === 1) {
+                    ws.send(JSON.stringify({
+                        type: 'candidate',
+                        sdpMid: event.candidate.sdpMid,
+                        sdpMLineIndex: event.candidate.sdpMLineIndex,
+                        candidate: event.candidate.candidate
+                    }));
+                }
+            };
+
+            pc.oniceconnectionstatechange = function () {
+                if (!pc) return;
+                if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+                    if (fallbackTimer) {
+                        clearTimeout(fallbackTimer);
+                        fallbackTimer = null;
+                    }
+                    setStatus('WebRTC FHD attivo', true);
+                } else if (pc.iceConnectionState === 'failed') {
+                    switchToMjpeg();
+                }
+            };
+
+            pc.setRemoteDescription(new RTCSessionDescription({ type: 'offer', sdp: sdp }))
+                .then(function () {
+                    return pc.createAnswer();
+                })
+                .then(function (answer) {
+                    return pc.setLocalDescription(answer).then(function () {
+                        return answer;
+                    });
+                })
+                .then(function (answer) {
+                    if (ws && ws.readyState === 1) {
+                        ws.send(JSON.stringify({
+                            type: 'answer',
+                            sdp: answer.sdp
+                        }));
+                    }
+                })
+                .catch(function () {
+                    switchToMjpeg();
+                });
+        }
+
+        function boot() {
+            var hasWebRtc = !!(window.RTCPeerConnection || window.webkitRTCPeerConnection || window.mozRTCPeerConnection);
+            var hasWs = !!window.WebSocket;
+            if (hasWebRtc && hasWs) {
+                startWebRtc();
+            } else {
+                setStatus('Browser senza WebRTC, avvio MJPEG...', false);
+                if (hasWs) {
+                    var host = window.location.hostname || '192.168.43.1';
+                    ws = new WebSocket('ws://' + host + ':8081');
+                    ws.onopen = function () {
+                        switchToMjpeg();
+                    };
+                    ws.onerror = function () {
+                        mjpegEl.style.display = 'block';
+                        mjpegEl.src = '/mjpeg?t=' + Date.now();
+                    };
+                } else {
+                    mjpegEl.style.display = 'block';
+                    mjpegEl.src = '/mjpeg?t=' + Date.now();
+                    setStatus('Stream MJPEG attivo', true);
+                }
+            }
+        }
+
+        boot();
+    })();
+</script>
+</body>
+</html>
