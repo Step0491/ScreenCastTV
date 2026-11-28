@@ -39,6 +39,7 @@ class CastWebServer(
     private val httpExecutor = Executors.newCachedThreadPool()
     private val mjpegClients = CopyOnWriteArrayList<BufferedOutputStream>()
     private val h264Clients = ConcurrentHashMap<WebSocket, Boolean>()
+    private val audioClients = ConcurrentHashMap.newKeySet<WebSocket>()
     private var wsServer: StreamWebSocketServer? = null
 
     fun start() {
@@ -62,6 +63,7 @@ class CastWebServer(
         }
         mjpegClients.clear()
         h264Clients.clear()
+        audioClients.clear()
 
         try {
             wsServer?.stop(500)
@@ -121,17 +123,18 @@ class CastWebServer(
     }
 
     fun broadcastAudioPcm(pcmBytes: ByteArray) {
-        if (h264Clients.isEmpty()) return
+        if (audioClients.isEmpty()) return
         val framed = framePacket(PACKET_AUDIO, pcmBytes)
-        for (client in h264Clients.keys) {
+        for (client in audioClients) {
             if (!client.isOpen) {
-                h264Clients.remove(client)
+                audioClients.remove(client)
                 continue
             }
+            if (client.hasBufferedData()) continue
             try {
                 client.send(framed)
             } catch (_: Exception) {
-                h264Clients.remove(client)
+                audioClients.remove(client)
             }
         }
     }
@@ -262,11 +265,13 @@ class CastWebServer(
 
         override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
             h264Clients[conn] = false
+            audioClients.add(conn)
             listener.onH264ClientReady(conn)
         }
 
         override fun onClose(conn: WebSocket, code: Int, reason: String, remote: Boolean) {
             h264Clients.remove(conn)
+            audioClients.remove(conn)
             listener.onClientDisconnected(h264Clients.size, mjpegClients.size)
         }
 
@@ -274,8 +279,8 @@ class CastWebServer(
             try {
                 val json = JSONObject(message)
                 if (json.optString("type") == "switch_mjpeg") {
+                    // Keep WebSocket open for lossless audio while video switches to /mjpeg
                     h264Clients.remove(conn)
-                    conn.close()
                 }
             } catch (_: Exception) {}
         }
@@ -283,6 +288,7 @@ class CastWebServer(
         override fun onError(conn: WebSocket?, ex: Exception?) {
             if (conn != null) {
                 h264Clients.remove(conn)
+                audioClients.remove(conn)
             }
         }
 

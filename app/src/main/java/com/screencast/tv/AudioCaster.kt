@@ -17,8 +17,8 @@ class AudioCaster(
     companion object {
         const val SAMPLE_RATE = 48_000
         const val CHANNELS = 2
-        // 20ms chunk at 48kHz stereo 16-bit = 960 frames * 2 ch * 2 bytes = 3840 bytes
-        private const val CHUNK_BYTES = 3840
+        // 40ms chunk at 48kHz stereo 16-bit = 1920 frames * 2 ch * 2 bytes = 7680 bytes
+        private const val CHUNK_BYTES = 7680
     }
 
     private var audioRecord: AudioRecord? = null

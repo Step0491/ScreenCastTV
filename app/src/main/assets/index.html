@@ -15,6 +15,7 @@
             height: 100%;
             background-color: #000000;
             overflow: hidden;
+            font-family: sans-serif;
         }
         #stage {
             position: fixed;
@@ -30,18 +31,34 @@
             display: none;
             background: #000000;
         }
+        #audioHint {
+            position: fixed;
+            bottom: 24px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(15, 15, 20, 0.82);
+            color: #ffffff;
+            padding: 10px 18px;
+            border-radius: 8px;
+            font-size: 15px;
+            display: none;
+            z-index: 20;
+            pointer-events: none;
+        }
     </style>
 </head>
 <body>
 <div id="stage">
     <video id="remoteVideo" autoplay playsinline muted></video>
     <img id="mjpegView" alt="" />
+    <div id="audioHint">Tocca lo schermo o premi OK per attivare l'audio</div>
 </div>
 
 <script>
     (function () {
         var videoEl = document.getElementById('remoteVideo');
         var mjpegEl = document.getElementById('mjpegView');
+        var audioHint = document.getElementById('audioHint');
 
         var ws = null;
         var mediaSource = null;
@@ -50,7 +67,6 @@
         var mode = 'init';
         var receivedFirstFrame = false;
 
-        // Lossless low-latency Web Audio player (48kHz stereo PCM Int16LE)
         var audioCtx = null;
         var audioSampleRate = 48000;
         var audioChannels = 2;
@@ -68,18 +84,25 @@
                 nextAudioTime = 0;
             }
             if (audioCtx.state === 'suspended') {
-                audioCtx.resume().catch(function () {});
+                audioHint.style.display = 'block';
+                audioCtx.resume().then(function () {
+                    if (audioCtx && audioCtx.state === 'running') {
+                        audioHint.style.display = 'none';
+                    }
+                }).catch(function () {});
+            } else if (audioCtx.state === 'running') {
+                audioHint.style.display = 'none';
             }
             return audioCtx;
         }
 
-        function unlockAudioAndFullscreen() {
+        function unlockAudio() {
             ensureAudioContext();
         }
 
-        document.addEventListener('click', unlockAudioAndFullscreen);
-        document.addEventListener('keydown', unlockAudioAndFullscreen);
-        document.addEventListener('touchstart', unlockAudioAndFullscreen);
+        document.addEventListener('click', unlockAudio);
+        document.addEventListener('keydown', unlockAudio);
+        document.addEventListener('touchstart', unlockAudio);
 
         function playPcmAudio(bytes) {
             var ctx = ensureAudioContext();
@@ -104,8 +127,8 @@
             }
 
             var now = ctx.currentTime;
-            if (nextAudioTime < now || nextAudioTime - now > 0.14) {
-                nextAudioTime = now + 0.025;
+            if (nextAudioTime < now || nextAudioTime - now > 0.18) {
+                nextAudioTime = now + 0.03;
             }
 
             var src = ctx.createBufferSource();
@@ -118,14 +141,11 @@
         function switchToMjpeg() {
             if (mode === 'mjpeg') return;
             mode = 'mjpeg';
-            if (ws) {
+            if (ws && ws.readyState === 1) {
                 try {
-                    if (ws.readyState === 1) {
-                        ws.send(JSON.stringify({ type: 'switch_mjpeg' }));
-                    }
-                    ws.close();
+                    // Keep WebSocket open for audio stream while video uses /mjpeg
+                    ws.send(JSON.stringify({ type: 'switch_mjpeg' }));
                 } catch (e) {}
-                ws = null;
             }
             segmentQueue = [];
             sourceBuffer = null;
@@ -153,13 +173,14 @@
             try {
                 if (videoEl.buffered && videoEl.buffered.length > 0) {
                     var end = videoEl.buffered.end(videoEl.buffered.length - 1);
-                    if (end - videoEl.currentTime > 0.12) {
-                        videoEl.currentTime = end - 0.02;
+                    // Balanced threshold to avoid micro-stutter seeks on 2.4GHz Wi-Fi
+                    if (end - videoEl.currentTime > 0.25) {
+                        videoEl.currentTime = end - 0.05;
                     }
-                    if (sourceBuffer && !sourceBuffer.updating && videoEl.currentTime > 3) {
+                    if (sourceBuffer && !sourceBuffer.updating && videoEl.currentTime > 4) {
                         var start = videoEl.buffered.start(0);
-                        if (videoEl.currentTime - start > 2.0) {
-                            sourceBuffer.remove(start, videoEl.currentTime - 1.0);
+                        if (videoEl.currentTime - start > 2.5) {
+                            sourceBuffer.remove(start, videoEl.currentTime - 1.5);
                         }
                     }
                 }
@@ -196,12 +217,17 @@
             });
         }
 
-        function startH264Stream() {
-            mode = 'h264';
+        function startStream() {
+            mode = (window.MediaSource && window.WebSocket) ? 'h264' : 'mjpeg';
             receivedFirstFrame = false;
 
             var host = window.location.hostname || '192.168.43.1';
             var wsUrl = 'ws://' + host + ':8081';
+
+            if (!window.WebSocket) {
+                switchToMjpeg();
+                return;
+            }
 
             try {
                 ws = new WebSocket(wsUrl);
@@ -209,6 +235,12 @@
             } catch (e) {
                 switchToMjpeg();
                 return;
+            }
+
+            if (mode === 'mjpeg') {
+                ws.onopen = function () {
+                    switchToMjpeg();
+                };
             }
 
             ws.onerror = function () {
@@ -220,20 +252,18 @@
             ws.onclose = function () {
                 if (mode === 'h264' && !receivedFirstFrame) {
                     switchToMjpeg();
-                } else if (mode === 'h264') {
-                    setTimeout(startH264Stream, 1000);
+                } else {
+                    setTimeout(startStream, 1200);
                 }
             };
 
             ws.onmessage = function (event) {
-                if (mode !== 'h264') return;
-
                 if (typeof event.data === 'string') {
                     try {
                         var msg = JSON.parse(event.data);
                         if (msg.type === 'force_mjpeg') {
                             switchToMjpeg();
-                        } else if (msg.type === 'init' && msg.codec) {
+                        } else if (msg.type === 'init' && msg.codec && mode === 'h264') {
                             if (msg.sampleRate) audioSampleRate = msg.sampleRate;
                             if (msg.channels) audioChannels = msg.channels;
                             ensureAudioContext();
@@ -248,11 +278,11 @@
                 var packetType = raw[0];
                 var payload = raw.subarray(1);
 
-                if (packetType === 1) {
+                if (packetType === 1 && mode === 'h264') {
                     if (!receivedFirstFrame) {
                         receivedFirstFrame = true;
                     }
-                    if (segmentQueue.length > 4) {
+                    if (segmentQueue.length > 6) {
                         segmentQueue = segmentQueue.slice(-1);
                     }
                     segmentQueue.push(payload);
@@ -263,15 +293,7 @@
             };
         }
 
-        function boot() {
-            if (window.MediaSource && window.WebSocket) {
-                startH264Stream();
-            } else {
-                switchToMjpeg();
-            }
-        }
-
-        boot();
+        startStream();
     })();
 </script>
 </body>

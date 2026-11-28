@@ -238,9 +238,9 @@ class MainActivity : AppCompatActivity() {
         refreshIpAddress()
         val (nativeW, nativeH, density) = getScreenMetrics()
         val (targetW, targetH, bitrate) = when (binding.rgQuality.checkedRadioButtonId) {
-            R.id.rbNative -> Triple(even(nativeW), even(nativeH), 14_000_000)
-            R.id.rbHd -> scaleToMaxSide(nativeW, nativeH, 1280, 5_000_000)
-            else -> scaleToMaxSide(nativeW, nativeH, 1920, 10_000_000)
+            R.id.rbNative -> Triple(even(nativeW), even(nativeH), 8_000_000)
+            R.id.rbHd -> scaleToMaxSide(nativeW, nativeH, 1280, 3_500_000)
+            else -> scaleToMaxSide(nativeW, nativeH, 1920, 5_500_000)
         }
 
         val mode = when (binding.rgMode.checkedRadioButtonId) {
