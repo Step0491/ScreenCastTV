@@ -19,31 +19,23 @@
         }
         #stage {
             position: fixed;
-            inset: 0;
-            width: 100vw;
-            height: 100vh;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            width: 100%;
+            height: 100%;
             background: #000000;
         }
         #remoteVideo, #mjpegView {
-            width: 100vw;
-            height: 100vh;
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
             object-fit: contain;
             display: none;
             background: #000000;
-        }
-        #audioHint {
-            position: fixed;
-            bottom: 24px;
-            left: 50%;
-            transform: translateX(-50%);
-            background: rgba(15, 15, 20, 0.82);
-            color: #ffffff;
-            padding: 10px 18px;
-            border-radius: 8px;
-            font-size: 15px;
-            display: none;
-            z-index: 20;
-            pointer-events: none;
         }
     </style>
 </head>
@@ -51,14 +43,12 @@
 <div id="stage">
     <video id="remoteVideo" autoplay playsinline muted></video>
     <img id="mjpegView" alt="" />
-    <div id="audioHint">Tocca lo schermo o premi OK per attivare l'audio</div>
 </div>
 
 <script>
     (function () {
         var videoEl = document.getElementById('remoteVideo');
         var mjpegEl = document.getElementById('mjpegView');
-        var audioHint = document.getElementById('audioHint');
 
         var ws = null;
         var mediaSource = null;
@@ -66,6 +56,8 @@
         var segmentQueue = [];
         var mode = 'init';
         var receivedFirstFrame = false;
+        var fallbackTimer = null;
+        var pollingActive = false;
 
         var audioCtx = null;
         var audioSampleRate = 48000;
@@ -79,19 +71,12 @@
                 try {
                     audioCtx = new AudioCtx({ sampleRate: audioSampleRate, latencyHint: 'interactive' });
                 } catch (e) {
-                    audioCtx = new AudioCtx();
+                    try { audioCtx = new AudioCtx(); } catch (e2) { return null; }
                 }
                 nextAudioTime = 0;
             }
             if (audioCtx.state === 'suspended') {
-                audioHint.style.display = 'block';
-                audioCtx.resume().then(function () {
-                    if (audioCtx && audioCtx.state === 'running') {
-                        audioHint.style.display = 'none';
-                    }
-                }).catch(function () {});
-            } else if (audioCtx.state === 'running') {
-                audioHint.style.display = 'none';
+                try { audioCtx.resume(); } catch (e) {}
             }
             return audioCtx;
         }
@@ -138,25 +123,54 @@
             nextAudioTime += audioBuffer.duration;
         }
 
+        // Universal TV-safe double-buffered JPEG loop (works on Panasonic/Opera/Vewd/legacy browsers)
+        function startFramePolling() {
+            if (pollingActive) return;
+            pollingActive = true;
+            mjpegEl.style.display = 'block';
+
+            function fetchNext() {
+                if (mode !== 'mjpeg') {
+                    pollingActive = false;
+                    return;
+                }
+                var loader = new Image();
+                loader.onload = function () {
+                    mjpegEl.src = loader.src;
+                    setTimeout(fetchNext, 10);
+                };
+                loader.onerror = function () {
+                    setTimeout(fetchNext, 150);
+                };
+                loader.src = '/frame.jpg?t=' + (new Date().getTime());
+            }
+
+            fetchNext();
+        }
+
         function switchToMjpeg() {
             if (mode === 'mjpeg') return;
             mode = 'mjpeg';
+            if (fallbackTimer) {
+                clearTimeout(fallbackTimer);
+                fallbackTimer = null;
+            }
             if (ws && ws.readyState === 1) {
                 try {
-                    // Keep WebSocket open for audio stream while video uses /mjpeg
                     ws.send(JSON.stringify({ type: 'switch_mjpeg' }));
                 } catch (e) {}
             }
             segmentQueue = [];
             sourceBuffer = null;
             mediaSource = null;
-            videoEl.pause();
-            videoEl.removeAttribute('src');
-            videoEl.load();
+            try {
+                videoEl.pause();
+                videoEl.removeAttribute('src');
+                videoEl.load();
+            } catch (e) {}
             videoEl.style.display = 'none';
 
-            mjpegEl.style.display = 'block';
-            mjpegEl.src = '/mjpeg?t=' + Date.now();
+            startFramePolling();
         }
 
         function flushQueue() {
@@ -173,7 +187,6 @@
             try {
                 if (videoEl.buffered && videoEl.buffered.length > 0) {
                     var end = videoEl.buffered.end(videoEl.buffered.length - 1);
-                    // Balanced threshold to avoid micro-stutter seeks on 2.4GHz Wi-Fi
                     if (end - videoEl.currentTime > 0.25) {
                         videoEl.currentTime = end - 0.05;
                     }
@@ -210,7 +223,8 @@
                         flushQueue();
                     });
                     flushQueue();
-                    videoEl.play().catch(function () {});
+                    var p = videoEl.play();
+                    if (p && p.catch) p.catch(function () {});
                 } catch (e) {
                     switchToMjpeg();
                 }
@@ -221,15 +235,22 @@
             mode = (window.MediaSource && window.WebSocket) ? 'h264' : 'mjpeg';
             receivedFirstFrame = false;
 
+            if (mode === 'mjpeg') {
+                switchToMjpeg();
+                return;
+            }
+
             var host = window.location.hostname || '192.168.43.1';
             var httpPort = parseInt(window.location.port || '8080', 10);
             var wsPort = httpPort + 1;
             var wsUrl = 'ws://' + host + ':' + wsPort;
 
-            if (!window.WebSocket) {
-                switchToMjpeg();
-                return;
-            }
+            // If TV browser stalls on MSE/WebSocket, switch automatically to universal /frame.jpg
+            fallbackTimer = setTimeout(function () {
+                if (mode === 'h264' && !receivedFirstFrame) {
+                    switchToMjpeg();
+                }
+            }, 2500);
 
             try {
                 ws = new WebSocket(wsUrl);
@@ -237,12 +258,6 @@
             } catch (e) {
                 switchToMjpeg();
                 return;
-            }
-
-            if (mode === 'mjpeg') {
-                ws.onopen = function () {
-                    switchToMjpeg();
-                };
             }
 
             ws.onerror = function () {
@@ -254,8 +269,6 @@
             ws.onclose = function () {
                 if (mode === 'h264' && !receivedFirstFrame) {
                     switchToMjpeg();
-                } else {
-                    setTimeout(startStream, 1200);
                 }
             };
 
@@ -283,6 +296,10 @@
                 if (packetType === 1 && mode === 'h264') {
                     if (!receivedFirstFrame) {
                         receivedFirstFrame = true;
+                        if (fallbackTimer) {
+                            clearTimeout(fallbackTimer);
+                            fallbackTimer = null;
+                        }
                     }
                     if (segmentQueue.length > 6) {
                         segmentQueue = segmentQueue.slice(-1);

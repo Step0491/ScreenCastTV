@@ -40,6 +40,8 @@ class CastWebServer(
     private val mjpegClients = CopyOnWriteArrayList<BufferedOutputStream>()
     private val h264Clients = ConcurrentHashMap<WebSocket, Boolean>()
     private val audioClients = ConcurrentHashMap.newKeySet<WebSocket>()
+    @Volatile
+    private var latestJpegFrame: ByteArray? = null
     private var wsServer: StreamWebSocketServer? = null
 
     fun start() {
@@ -140,6 +142,7 @@ class CastWebServer(
     }
 
     fun pushMjpegFrame(jpegBytes: ByteArray) {
+        latestJpegFrame = jpegBytes
         if (mjpegClients.isEmpty()) return
 
         val header = (
@@ -199,6 +202,39 @@ class CastWebServer(
             val out = BufferedOutputStream(socket.getOutputStream())
 
             when {
+                path.startsWith("/frame.jpg") -> {
+                    listener.onMjpegClientConnected()
+                    var frame = latestJpegFrame
+                    var waited = 0
+                    while (frame == null && waited < 400 && running.get()) {
+                        Thread.sleep(20)
+                        waited += 20
+                        frame = latestJpegFrame
+                    }
+                    if (frame != null) {
+                        val headers = (
+                            "HTTP/1.1 200 OK\r\n" +
+                                "Content-Type: image/jpeg\r\n" +
+                                "Content-Length: ${frame.size}\r\n" +
+                                "Cache-Control: no-cache, no-store, must-revalidate\r\n" +
+                                "Pragma: no-cache\r\n" +
+                                "Connection: close\r\n\r\n"
+                            ).toByteArray(Charsets.US_ASCII)
+                        out.write(headers)
+                        out.write(frame)
+                        out.flush()
+                    } else {
+                        val headers = (
+                            "HTTP/1.1 204 No Content\r\n" +
+                                "Cache-Control: no-cache\r\n" +
+                                "Connection: close\r\n\r\n"
+                            ).toByteArray(Charsets.US_ASCII)
+                        out.write(headers)
+                        out.flush()
+                    }
+                    socket.close()
+                }
+
                 path.startsWith("/mjpeg") -> {
                     val headers = (
                         "HTTP/1.1 200 OK\r\n" +
