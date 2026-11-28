@@ -2,56 +2,111 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#101318"
-    android:padding="20dp">
+    android:background="#0B0F15"
+    android:fillViewport="true">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="vertical">
+        android:orientation="vertical"
+        android:padding="18dp">
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="ScreenCast TV"
-            android:textColor="#FFFFFF"
-            android:textSize="26sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/tvVersion"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:text="Versione: 1.0.0 (build 1)"
-            android:textColor="#78909C"
-            android:textSize="12sp" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="1. Attiva Hotspot Wi-Fi sul telefono e connetti la TV.\n2. Apri questo indirizzo SOLO sul browser della TV (non sul telefono, per evitare l'effetto specchio):"
-            android:textColor="#B0BEC5"
-            android:textSize="14sp" />
-
+        <!-- Header -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:background="#1B222C"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="ScreenCast TV"
+                    android:textColor="#F8FAFC"
+                    android:textSize="26sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvVersion"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Versione: 1.0.0 (build 1)"
+                    android:textColor="#64748B"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Card Indirizzo & Porta -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/bg_card"
             android:orientation="vertical"
             android:padding="16dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="INDIRIZZO DI TRASMISSIONE"
+                android:textColor="#94A3B8"
+                android:textSize="11sp"
+                android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/tvUrl"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
                 android:text="http://192.168.43.1:8080"
-                android:textColor="#4FC3F7"
+                android:textColor="#38BDF8"
                 android:textIsSelectable="true"
-                android:textSize="22sp"
+                android:textSize="20sp"
                 android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:orientation="horizontal">
+
+                <EditText
+                    android:id="@+id/etManualIp"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_weight="1.8"
+                    android:background="@drawable/bg_input"
+                    android:hint="IP (es. 192.168.43.1)"
+                    android:inputType="text"
+                    android:paddingHorizontal="12dp"
+                    android:singleLine="true"
+                    android:textColor="#F1F5F9"
+                    android:textColorHint="#64748B"
+                    android:textSize="14sp" />
+
+                <EditText
+                    android:id="@+id/etManualPort"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="0.9"
+                    android:background="@drawable/bg_input"
+                    android:hint="Porta"
+                    android:inputType="number"
+                    android:paddingHorizontal="12dp"
+                    android:singleLine="true"
+                    android:text="8080"
+                    android:textColor="#F1F5F9"
+                    android:textColorHint="#64748B"
+                    android:textSize="14sp" />
+            </LinearLayout>
 
             <Button
                 android:id="@+id/btnRefreshIp"
@@ -59,121 +114,176 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="Aggiorna IP"
-                android:textColor="#81D4FA" />
+                android:text="Rileva IP Automaticamente"
+                android:textColor="#38BDF8"
+                android:textSize="13sp" />
         </LinearLayout>
 
-        <TextView
+        <!-- Card Profilo Rapido (Film / Giochi FPS) -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:text="Risoluzione Stream"
-            android:textColor="#FFFFFF"
-            android:textSize="16sp"
-            android:textStyle="bold" />
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="16dp">
 
-        <RadioGroup
-            android:id="@+id/rgQuality"
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="PROFILO RAPIDO"
+                android:textColor="#94A3B8"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <RadioGroup
+                android:id="@+id/rgPreset"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp">
+
+                <RadioButton
+                    android:id="@+id/rbPresetFps"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:checked="true"
+                    android:text="Giochi FPS (720p · 60 FPS · Latenza Minima)"
+                    android:textColor="#E2E8F0" />
+
+                <RadioButton
+                    android:id="@+id/rbPresetFilm"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Film / Video (FHD 1080p · 30 FPS · Alta Nitidezza)"
+                    android:textColor="#E2E8F0" />
+
+                <RadioButton
+                    android:id="@+id/rbPresetCustom"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Personalizzata"
+                    android:textColor="#E2E8F0" />
+            </RadioGroup>
+        </LinearLayout>
+
+        <!-- Card Impostazioni Avanzate -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp">
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="16dp">
 
-            <RadioButton
-                android:id="@+id/rbFhd"
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="RISOLUZIONE &amp; PROTOCOLLO"
+                android:textColor="#94A3B8"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <RadioGroup
+                android:id="@+id/rgQuality"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp">
+
+                <RadioButton
+                    android:id="@+id/rbHd"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:checked="true"
+                    android:text="HD 720p (3.5 Mbps · Ideale 2.4 GHz)"
+                    android:textColor="#CBD5E1" />
+
+                <RadioButton
+                    android:id="@+id/rbFhd"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="FHD 1080p (5.5 Mbps · Bilanciata)"
+                    android:textColor="#CBD5E1" />
+
+                <RadioButton
+                    android:id="@+id/rbNative"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Nativa Display (8 Mbps · 5 GHz consigliato)"
+                    android:textColor="#CBD5E1" />
+            </RadioGroup>
+
+            <CheckBox
+                android:id="@+id/cbHighFps"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:checked="true"
-                android:text="FHD 1080p (Consigliata - 10 Mbps)"
-                android:textColor="#E0E0E0" />
+                android:text="60 FPS (altrimenti 30 FPS)"
+                android:textColor="#E2E8F0" />
 
-            <RadioButton
-                android:id="@+id/rbNative"
+            <View
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="Nativa Display (Massima nitidezza - 14 Mbps)"
-                android:textColor="#E0E0E0" />
+                android:layout_height="1dp"
+                android:layout_marginVertical="10dp"
+                android:background="#263042" />
 
-            <RadioButton
-                android:id="@+id/rbHd"
+            <RadioGroup
+                android:id="@+id/rgMode"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="HD 720p (Alta velocità / TV datata - 5 Mbps)"
-                android:textColor="#E0E0E0" />
-        </RadioGroup>
+                android:layout_height="wrap_content">
 
-        <CheckBox
-            android:id="@+id/cbHighFps"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:checked="true"
-            android:text="60 FPS (solo H.264; altrimenti 30 FPS)"
-            android:textColor="#E0E0E0" />
+                <RadioButton
+                    android:id="@+id/rbAuto"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:checked="true"
+                    android:text="Auto (H.264 Hardware + Fallback MJPEG)"
+                    android:textColor="#CBD5E1" />
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="Protocollo Browser TV"
-            android:textColor="#FFFFFF"
-            android:textSize="16sp"
-            android:textStyle="bold" />
+                <RadioButton
+                    android:id="@+id/rbH264"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Solo H.264 FHD (Hardware / MSE)"
+                    android:textColor="#CBD5E1" />
 
-        <RadioGroup
-            android:id="@+id/rgMode"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp">
+                <RadioButton
+                    android:id="@+id/rbMjpeg"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Solo MJPEG (Universale)"
+                    android:textColor="#CBD5E1" />
+            </RadioGroup>
+        </LinearLayout>
 
-            <RadioButton
-                android:id="@+id/rbAuto"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:checked="true"
-                android:text="Auto (H.264 FHD + Fallback MJPEG)"
-                android:textColor="#E0E0E0" />
-
-            <RadioButton
-                android:id="@+id/rbH264"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="Solo H.264 FHD (Hardware / MSE)"
-                android:textColor="#E0E0E0" />
-
-            <RadioButton
-                android:id="@+id/rbMjpeg"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="Solo MJPEG (Compatibile con qualsiasi TV)"
-                android:textColor="#E0E0E0" />
-        </RadioGroup>
-
+        <!-- Stato & Pulsante Avvio -->
         <TextView
             android:id="@+id/tvStatus"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="18dp"
-            android:background="#1B222C"
-            android:padding="12dp"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_card"
+            android:padding="14dp"
             android:text="Pronto"
-            android:textColor="#A5D6A7"
-            android:textSize="14sp" />
+            android:textColor="#34D399"
+            android:textSize="13sp" />
 
         <Button
             android:id="@+id/btnToggleCast"
             android:layout_width="match_parent"
             android:layout_height="56dp"
-            android:layout_marginTop="16dp"
-            android:backgroundTint="#1E88E5"
+            android:layout_marginTop="14dp"
+            android:backgroundTint="#0284C7"
             android:text="Avvia Trasmissione"
             android:textColor="#FFFFFF"
             android:textSize="16sp"
             android:textStyle="bold" />
 
+        <!-- Card Aggiornamenti -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:background="#1B222C"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/bg_card"
             android:orientation="vertical"
             android:padding="14dp">
 
@@ -183,7 +293,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="Verifica Aggiornamenti"
-                android:textColor="#4FC3F7" />
+                android:textColor="#38BDF8" />
 
             <ProgressBar
                 android:id="@+id/progressBarUpdate"
@@ -201,7 +311,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
                 android:text="Nessun controllo eseguito"
-                android:textColor="#B0BEC5"
+                android:textColor="#94A3B8"
                 android:textSize="12sp" />
         </LinearLayout>
 

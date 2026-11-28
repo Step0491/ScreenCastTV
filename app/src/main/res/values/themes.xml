@@ -1,8 +1,11 @@
 <resources>
     <style name="Theme.ScreenCastTV" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-        <item name="colorPrimary">#1E88E5</item>
-        <item name="colorPrimaryVariant">#1565C0</item>
-        <item name="colorOnPrimary">#FFFFFF</item>
-        <item name="android:statusBarColor">#101318</item>
+        <item name="colorPrimary">#38BDF8</item>
+        <item name="colorPrimaryVariant">#0284C7</item>
+        <item name="colorOnPrimary">#0B1017</item>
+        <item name="colorSecondary">#34D399</item>
+        <item name="android:statusBarColor">#0B0F15</item>
+        <item name="android:navigationBarColor">#0B0F15</item>
+        <item name="android:windowBackground">#0B0F15</item>
     </style>
 </resources>

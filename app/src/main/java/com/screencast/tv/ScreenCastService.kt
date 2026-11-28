@@ -39,6 +39,8 @@ class ScreenCastService : Service() {
         const val EXTRA_FPS = "fps"
         const val EXTRA_BITRATE = "bitrate"
         const val EXTRA_MODE = "mode" // "auto", "h264", "mjpeg"
+        const val EXTRA_HTTP_PORT = "http_port"
+        const val EXTRA_DISPLAY_IP = "display_ip"
         const val EXTRA_STATUS_TEXT = "status_text"
         const val EXTRA_IS_RUNNING = "is_running"
 
@@ -62,8 +64,10 @@ class ScreenCastService : Service() {
 
     private var densityDpi: Int = 320
     private var targetFps: Int = 60
-    private var targetBitrate: Int = 10_000_000
+    private var targetBitrate: Int = 5_500_000
     private var preferredMode: String = "auto"
+    private var httpPort: Int = 8080
+    private var displayIp: String = "192.168.43.1"
     private var activeEngine: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -91,6 +95,10 @@ class ScreenCastService : Service() {
             }
 
             ACTION_START -> {
+                httpPort = intent.getIntExtra(EXTRA_HTTP_PORT, 8080).coerceIn(1024, 65534)
+                displayIp = intent.getStringExtra(EXTRA_DISPLAY_IP)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: NetworkUtils.getLocalIpAddress()
                 startForegroundNotification()
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
                 @Suppress("DEPRECATION")
@@ -174,7 +182,7 @@ class ScreenCastService : Service() {
 
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("ScreenCast TV attivo")
-            .setContentText("Apri http://${NetworkUtils.getLocalIpAddress()}:8080 sulla TV")
+            .setContentText("Apri http://$displayIp:$httpPort sulla TV")
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentIntent(openAppIntent)
             .addAction(android.R.drawable.ic_media_pause, "Ferma", stopIntent)
@@ -235,8 +243,8 @@ class ScreenCastService : Service() {
 
         val server = CastWebServer(
             context = applicationContext,
-            httpPort = 8080,
-            wsPort = 8081,
+            httpPort = httpPort,
+            wsPort = httpPort + 1,
             listener = object : CastWebServer.Listener {
                 override fun onH264ClientReady(client: WebSocket) {
                     if (preferredMode == "mjpeg") {
@@ -260,10 +268,7 @@ class ScreenCastService : Service() {
 
                 override fun onClientDisconnected(remainingH264: Int, remainingMjpeg: Int) {
                     if (remainingH264 == 0 && remainingMjpeg == 0) {
-                        emitStatus(
-                            "In attesa della TV su http://${NetworkUtils.getLocalIpAddress()}:8080",
-                            true
-                        )
+                        emitStatus("In attesa della TV su http://$displayIp:$httpPort", true)
                     }
                 }
             }
@@ -280,7 +285,7 @@ class ScreenCastService : Service() {
             }.also { it.start() }
         }
 
-        emitStatus("Server attivo (Video+Audio). Apri http://${NetworkUtils.getLocalIpAddress()}:8080 sulla TV", true)
+        emitStatus("Server attivo (Video+Audio). Apri http://$displayIp:$httpPort sulla TV", true)
     }
 
     @Synchronized
