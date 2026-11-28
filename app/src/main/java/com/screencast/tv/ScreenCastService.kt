@@ -16,6 +16,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.view.Display
+import android.view.Surface
 import androidx.core.app.NotificationCompat
 import org.java_websocket.WebSocket
 
@@ -46,15 +48,33 @@ class ScreenCastService : Service() {
     private var virtualDisplay: VirtualDisplay? = null
     private var h264Caster: H264Caster? = null
     private var mjpegCaster: MjpegCaster? = null
+    private var displayManager: DisplayManager? = null
 
-    private var targetWidth: Int = 1920
-    private var targetHeight: Int = 1080
+    private var shortSide: Int = 1080
+    private var longSide: Int = 1920
+    private var currentWidth: Int = 1080
+    private var currentHeight: Int = 1920
+    private var lastIsLandscape: Boolean = false
+
     private var densityDpi: Int = 320
     private var targetFps: Int = 60
     private var targetBitrate: Int = 10_000_000
     private var preferredMode: String = "auto"
     private var activeEngine: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId != Display.DEFAULT_DISPLAY) return
+            val isLandscape = isDeviceLandscape()
+            if (isLandscape != lastIsLandscape) {
+                lastIsLandscape = isLandscape
+                applyOrientationChange(isLandscape)
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -71,8 +91,11 @@ class ScreenCastService : Service() {
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
                 @Suppress("DEPRECATION")
                 val resultData: Intent? = intent.getParcelableExtra(EXTRA_RESULT_DATA)
-                targetWidth = intent.getIntExtra(EXTRA_WIDTH, 1920)
-                targetHeight = intent.getIntExtra(EXTRA_HEIGHT, 1080)
+                val reqW = intent.getIntExtra(EXTRA_WIDTH, 1080)
+                val reqH = intent.getIntExtra(EXTRA_HEIGHT, 1920)
+                shortSide = minOf(reqW, reqH)
+                longSide = maxOf(reqW, reqH)
+
                 densityDpi = intent.getIntExtra(EXTRA_DENSITY, 320)
                 targetFps = intent.getIntExtra(EXTRA_FPS, 60)
                 targetBitrate = intent.getIntExtra(EXTRA_BITRATE, 10_000_000)
@@ -88,6 +111,36 @@ class ScreenCastService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun isDeviceLandscape(): Boolean {
+        val dm = displayManager ?: (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
+        val display = dm.getDisplay(Display.DEFAULT_DISPLAY) ?: return false
+        return display.rotation == Surface.ROTATION_90 || display.rotation == Surface.ROTATION_270
+    }
+
+    private fun updateDimensionsForOrientation(isLandscape: Boolean) {
+        if (isLandscape) {
+            currentWidth = longSide
+            currentHeight = shortSide
+        } else {
+            currentWidth = shortSide
+            currentHeight = longSide
+        }
+    }
+
+    @Synchronized
+    private fun applyOrientationChange(isLandscape: Boolean) {
+        val vd = virtualDisplay ?: return
+        val engine = activeEngine ?: return
+
+        updateDimensionsForOrientation(isLandscape)
+        val newSurface = prepareEngine(engine, forceRestart = true) ?: return
+        vd.resize(currentWidth, currentHeight, densityDpi)
+        vd.surface = newSurface
+
+        val orientLabel = if (isLandscape) "Orizzontale" else "Verticale"
+        emitStatus("Orientamento $orientLabel (${currentWidth}x${currentHeight})", true)
     }
 
     private fun startForegroundNotification() {
@@ -138,6 +191,12 @@ class ScreenCastService : Service() {
     private fun startProjectionAndServer(resultCode: Int, resultData: Intent) {
         stopCasting()
 
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        displayManager = dm
+        lastIsLandscape = isDeviceLandscape()
+        updateDimensionsForOrientation(lastIsLandscape)
+        dm.registerDisplayListener(displayListener, mainHandler)
+
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val projection = mpm.getMediaProjection(resultCode, resultData)
         mediaProjection = projection
@@ -151,7 +210,7 @@ class ScreenCastService : Service() {
         }, mainHandler)
 
         val initialEngine = if (preferredMode == "mjpeg") "mjpeg" else "h264"
-        val initialSurface = prepareEngine(initialEngine)
+        val initialSurface = prepareEngine(initialEngine, forceRestart = true)
         if (initialSurface == null) {
             emitStatus("Impossibile avviare il codificatore video", false)
             stopCasting()
@@ -161,8 +220,8 @@ class ScreenCastService : Service() {
 
         virtualDisplay = projection.createVirtualDisplay(
             "ScreenCastTVDisplay",
-            targetWidth,
-            targetHeight,
+            currentWidth,
+            currentHeight,
             densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             initialSurface,
@@ -187,12 +246,12 @@ class ScreenCastService : Service() {
                         webServer?.sendH264InitToClient(client, caster.currentCodecString, initSeg)
                     }
                     caster?.requestSyncFrame()
-                    emitStatus("TV connessa in H.264 FHD (${targetWidth}x${targetHeight})", true)
+                    emitStatus("TV connessa in H.264 FHD (${currentWidth}x${currentHeight})", true)
                 }
 
                 override fun onMjpegClientConnected() {
                     switchEngine("mjpeg")
-                    emitStatus("TV connessa in MJPEG (${targetWidth}x${targetHeight})", true)
+                    emitStatus("TV connessa in MJPEG (${currentWidth}x${currentHeight})", true)
                 }
 
                 override fun onClientDisconnected(remainingH264: Int, remainingMjpeg: Int) {
@@ -213,17 +272,21 @@ class ScreenCastService : Service() {
     @Synchronized
     private fun switchEngine(engine: String) {
         if (activeEngine == engine) return
-        val newSurface = prepareEngine(engine) ?: return
+        val newSurface = prepareEngine(engine, forceRestart = true) ?: return
         virtualDisplay?.surface = newSurface
     }
 
-    private fun prepareEngine(engine: String): android.view.Surface? {
+    private fun prepareEngine(engine: String, forceRestart: Boolean): Surface? {
+        if (!forceRestart && activeEngine == engine) {
+            return null
+        }
         return if (engine == "mjpeg") {
             h264Caster?.stop()
             h264Caster = null
+            mjpegCaster?.stop()
             val mjpeg = MjpegCaster(
-                width = targetWidth,
-                height = targetHeight,
+                width = currentWidth,
+                height = currentHeight,
                 onFrame = { jpegBytes -> webServer?.pushMjpegFrame(jpegBytes) }
             )
             val surface = mjpeg.start()
@@ -233,9 +296,10 @@ class ScreenCastService : Service() {
         } else {
             mjpegCaster?.stop()
             mjpegCaster = null
+            h264Caster?.stop()
             val h264 = H264Caster(
-                width = targetWidth,
-                height = targetHeight,
+                width = currentWidth,
+                height = currentHeight,
                 fps = targetFps,
                 bitrateBps = targetBitrate,
                 onInitSegment = { codec, initBytes ->
@@ -260,6 +324,11 @@ class ScreenCastService : Service() {
 
     @Synchronized
     private fun stopCasting() {
+        try {
+            displayManager?.unregisterDisplayListener(displayListener)
+        } catch (_: Exception) {}
+        displayManager = null
+
         webServer?.stop()
         webServer = null
 

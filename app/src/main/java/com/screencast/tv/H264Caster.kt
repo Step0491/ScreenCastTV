@@ -3,6 +3,7 @@ package com.screencast.tv
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import android.os.Build
 import android.os.Bundle
 import android.view.Surface
 import java.util.concurrent.atomic.AtomicBoolean
@@ -33,19 +34,10 @@ class H264Caster(
         if (!running.compareAndSet(false, true)) return inputSurface
 
         return try {
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-                setInteger(
-                    MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
-                )
-                setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
-                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
-            }
+            val encoder = configureEncoder(lowLatencyHints = true)
+                ?: configureEncoder(lowLatencyHints = false)
+                ?: throw IllegalStateException("Impossibile configurare MediaCodec AVC")
 
-            val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             val surface = encoder.createInputSurface()
             encoder.start()
 
@@ -56,6 +48,41 @@ class H264Caster(
         } catch (e: Exception) {
             running.set(false)
             onError("Errore encoder H.264: ${e.message}")
+            null
+        }
+    }
+
+    private fun configureEncoder(lowLatencyHints: Boolean): MediaCodec? {
+        var encoder: MediaCodec? = null
+        return try {
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+                setInteger(
+                    MediaFormat.KEY_COLOR_FORMAT,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+                )
+                setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 16_666L)
+                if (lowLatencyHints) {
+                    setInteger(MediaFormat.KEY_PRIORITY, 0) // Realtime priority
+                    setInteger(MediaFormat.KEY_OPERATING_RATE, fps)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                    }
+                }
+            }
+
+            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder
+        } catch (_: Exception) {
+            try {
+                encoder?.release()
+            } catch (_: Exception) {}
             null
         }
     }
@@ -74,7 +101,7 @@ class H264Caster(
             val info = MediaCodec.BufferInfo()
             while (running.get()) {
                 try {
-                    val outIndex = encoder.dequeueOutputBuffer(info, 25_000L)
+                    val outIndex = encoder.dequeueOutputBuffer(info, 10_000L)
                     if (outIndex >= 0) {
                         val outBuf = encoder.getOutputBuffer(outIndex)
                         if (outBuf != null && info.size > 0) {
@@ -98,11 +125,13 @@ class H264Caster(
                     }
                 } catch (_: Exception) {
                     if (running.get()) {
-                        Thread.sleep(10)
+                        Thread.sleep(5)
                     }
                 }
             }
-        }, "H264DrainThread")
+        }, "H264DrainThread").apply {
+            priority = Thread.MAX_PRIORITY
+        }
         workerThread = thread
         thread.start()
     }

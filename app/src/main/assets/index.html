@@ -19,7 +19,8 @@
             overflow: hidden;
         }
         #stage {
-            position: relative;
+            position: fixed;
+            inset: 0;
             width: 100vw;
             height: 100vh;
             display: flex;
@@ -28,42 +29,46 @@
             background: #000000;
         }
         #remoteVideo, #mjpegView {
-            width: 100%;
-            height: 100%;
+            width: 100vw;
+            height: 100vh;
             object-fit: contain;
             display: none;
             background: #000000;
         }
+        #remoteVideo.fill, #mjpegView.fill {
+            object-fit: cover;
+        }
         #hud {
-            position: absolute;
-            top: 20px;
-            left: 20px;
-            padding: 12px 18px;
+            position: fixed;
+            top: 16px;
+            left: 16px;
+            padding: 10px 16px;
             border-radius: 8px;
             background: rgba(15, 15, 20, 0.85);
             border: 1px solid rgba(255, 255, 255, 0.18);
-            font-size: 16px;
+            font-size: 15px;
             z-index: 10;
-            transition: opacity 0.4s ease;
-        }
-        #hud.hidden {
-            opacity: 0;
-            pointer-events: none;
+            transition: opacity 0.35s ease;
         }
         #controls {
-            position: absolute;
-            bottom: 20px;
-            right: 20px;
+            position: fixed;
+            bottom: 16px;
+            right: 16px;
             z-index: 10;
             display: flex;
             gap: 10px;
+            transition: opacity 0.35s ease;
+        }
+        .hidden {
+            opacity: 0;
+            pointer-events: none;
         }
         button {
-            background: rgba(30, 136, 229, 0.85);
+            background: rgba(30, 136, 229, 0.88);
             color: #ffffff;
             border: none;
             border-radius: 6px;
-            padding: 10px 16px;
+            padding: 10px 14px;
             font-size: 14px;
             cursor: pointer;
         }
@@ -78,37 +83,56 @@
     <img id="mjpegView" alt="Screen Stream" />
     <div id="hud">Connessione al telefono in corso...</div>
     <div id="controls">
+        <button id="btnScale" onclick="toggleScale()">Riempi Schermo</button>
         <button id="btnFullscreen" onclick="toggleFullscreen()">Schermo Intero</button>
-        <button id="btnFallback" onclick="switchToMjpeg()">Modalità Compatibile (MJPEG)</button>
+        <button id="btnFallback" onclick="switchToMjpeg()">MJPEG</button>
     </div>
 </div>
 
 <script>
     (function () {
         var hud = document.getElementById('hud');
+        var controls = document.getElementById('controls');
+        var btnScale = document.getElementById('btnScale');
         var videoEl = document.getElementById('remoteVideo');
         var mjpegEl = document.getElementById('mjpegView');
+
         var ws = null;
         var mediaSource = null;
         var sourceBuffer = null;
         var segmentQueue = [];
         var mode = 'init';
         var receivedFirstFrame = false;
-        var hideHudTimer = null;
+        var isFillMode = false;
+        var hideUiTimer = null;
+
+        function showUiTemporarily() {
+            controls.className = '';
+            if (hideUiTimer) clearTimeout(hideUiTimer);
+            hideUiTimer = setTimeout(function () {
+                controls.className = 'hidden';
+                hud.className = 'hidden';
+            }, 3500);
+        }
+
+        document.addEventListener('mousemove', showUiTemporarily);
+        document.addEventListener('keydown', showUiTemporarily);
+        document.addEventListener('click', showUiTemporarily);
 
         function setStatus(text, autoHide) {
             hud.textContent = text;
             hud.className = '';
-            if (hideHudTimer) {
-                clearTimeout(hideHudTimer);
-                hideHudTimer = null;
-            }
             if (autoHide) {
-                hideHudTimer = setTimeout(function () {
-                    hud.className = 'hidden';
-                }, 3500);
+                showUiTemporarily();
             }
         }
+
+        window.toggleScale = function () {
+            isFillMode = !isFillMode;
+            videoEl.className = isFillMode ? 'fill' : '';
+            mjpegEl.className = isFillMode ? 'fill' : '';
+            btnScale.textContent = isFillMode ? 'Adatta Schermo' : 'Riempi Schermo';
+        };
 
         window.toggleFullscreen = function () {
             var el = document.documentElement;
@@ -153,7 +177,6 @@
             try {
                 sourceBuffer.appendBuffer(chunk);
             } catch (e) {
-                // On QuotaExceededError or invalid state, switch to MJPEG cleanly
                 switchToMjpeg();
             }
         }
@@ -162,13 +185,14 @@
             try {
                 if (videoEl.buffered && videoEl.buffered.length > 0) {
                     var end = videoEl.buffered.end(videoEl.buffered.length - 1);
-                    if (end - videoEl.currentTime > 0.45) {
-                        videoEl.currentTime = end - 0.05;
+                    // Aggressive low-latency sync for gaming (<120ms target)
+                    if (end - videoEl.currentTime > 0.12) {
+                        videoEl.currentTime = end - 0.02;
                     }
-                    if (sourceBuffer && !sourceBuffer.updating && videoEl.currentTime > 4) {
+                    if (sourceBuffer && !sourceBuffer.updating && videoEl.currentTime > 3) {
                         var start = videoEl.buffered.start(0);
-                        if (videoEl.currentTime - start > 2.5) {
-                            sourceBuffer.remove(start, videoEl.currentTime - 1.5);
+                        if (videoEl.currentTime - start > 2.0) {
+                            sourceBuffer.remove(start, videoEl.currentTime - 1.0);
                         }
                     }
                 }
@@ -181,6 +205,7 @@
                 return;
             }
 
+            // Reset MSE cleanly (also handles portrait <-> landscape rotation)
             segmentQueue = [];
             sourceBuffer = null;
             mediaSource = new MediaSource();
@@ -208,7 +233,7 @@
         function startH264Stream() {
             mode = 'h264';
             receivedFirstFrame = false;
-            setStatus('Connessione stream H.264 FHD...', false);
+            setStatus('Connessione H.264 Low-Latency...', false);
 
             var host = window.location.hostname || '192.168.43.1';
             var wsUrl = 'ws://' + host + ':8081';
@@ -231,8 +256,8 @@
                 if (mode === 'h264' && !receivedFirstFrame) {
                     switchToMjpeg();
                 } else if (mode === 'h264') {
-                    setStatus('Connessione interrotta. Riconnessione...', false);
-                    setTimeout(startH264Stream, 1500);
+                    setStatus('Riconnessione...', false);
+                    setTimeout(startH264Stream, 1000);
                 }
             };
 
@@ -253,12 +278,12 @@
 
                 if (!receivedFirstFrame) {
                     receivedFirstFrame = true;
-                    setStatus('H.264 FHD attivo', true);
+                    setStatus('H.264 FHD Low-Latency attivo', true);
                 }
 
-                // Prevent unbounded queue growth on slow TV decoders
-                if (segmentQueue.length > 20) {
-                    segmentQueue = segmentQueue.slice(-2);
+                // Keep queue tiny for gaming responsiveness
+                if (segmentQueue.length > 4) {
+                    segmentQueue = segmentQueue.slice(-1);
                 }
                 segmentQueue.push(new Uint8Array(event.data));
                 flushQueue();

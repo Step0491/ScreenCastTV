@@ -13,15 +13,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MjpegCaster(
     private val width: Int,
     private val height: Int,
-    private val jpegQuality: Int = 82,
+    private val jpegQuality: Int = 72,
     private val onFrame: (ByteArray) -> Unit
 ) {
 
     private var imageReader: ImageReader? = null
     private var handlerThread: HandlerThread? = null
+    private var reusableBitmap: Bitmap? = null
     private val running = AtomicBoolean(false)
     private var lastFrameMs = 0L
-    private val minFrameIntervalMs = 33L
+    private val minFrameIntervalMs = 16L // Up to 60fps target
 
     @SuppressLint("WrongConstant")
     fun start(): Surface {
@@ -36,7 +37,7 @@ class MjpegCaster(
         val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
         imageReader = reader
 
-        val baos = ByteArrayOutputStream(256 * 1024)
+        val baos = ByteArrayOutputStream(192 * 1024)
 
         reader.setOnImageAvailableListener({ r ->
             if (!running.get()) return@setOnImageAvailableListener
@@ -55,18 +56,22 @@ class MjpegCaster(
                 val rowPadding = rowStride - pixelStride * width
                 val bitmapWidth = width + rowPadding / pixelStride
 
-                val bitmap = Bitmap.createBitmap(bitmapWidth, height, Bitmap.Config.ARGB_8888)
-                bitmap.copyPixelsFromBuffer(buffer)
-
-                val cropped = if (bitmapWidth != width) {
-                    Bitmap.createBitmap(bitmap, 0, 0, width, height).also { bitmap.recycle() }
-                } else {
-                    bitmap
+                var bmp = reusableBitmap
+                if (bmp == null || bmp.width != bitmapWidth || bmp.height != height) {
+                    bmp?.recycle()
+                    bmp = Bitmap.createBitmap(bitmapWidth, height, Bitmap.Config.ARGB_8888)
+                    reusableBitmap = bmp
                 }
+                bmp.copyPixelsFromBuffer(buffer)
 
                 baos.reset()
-                cropped.compress(Bitmap.CompressFormat.JPEG, jpegQuality, baos)
-                cropped.recycle()
+                if (bitmapWidth != width) {
+                    val cropped = Bitmap.createBitmap(bmp, 0, 0, width, height)
+                    cropped.compress(Bitmap.CompressFormat.JPEG, jpegQuality, baos)
+                    cropped.recycle()
+                } else {
+                    bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality, baos)
+                }
                 onFrame(baos.toByteArray())
             } catch (_: Exception) {
                 // Skip transient frame failure
@@ -85,6 +90,11 @@ class MjpegCaster(
             imageReader?.close()
         } catch (_: Exception) {}
         imageReader = null
+
+        try {
+            reusableBitmap?.recycle()
+        } catch (_: Exception) {}
+        reusableBitmap = null
 
         try {
             handlerThread?.quitSafely()
