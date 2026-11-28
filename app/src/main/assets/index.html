@@ -27,13 +27,27 @@
             height: 100%;
             background: #000000;
         }
-        #remoteVideo, #mjpegView {
+        #remoteVideo {
             position: absolute;
             top: 0;
             left: 0;
             width: 100%;
             height: 100%;
             object-fit: contain;
+            display: none;
+            background: #000000;
+        }
+        #mjpegView {
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            margin: auto;
+            max-width: 100%;
+            max-height: 100%;
+            width: auto;
+            height: auto;
             display: none;
             background: #000000;
         }
@@ -63,6 +77,12 @@
         var audioSampleRate = 48000;
         var audioChannels = 2;
         var nextAudioTime = 0;
+
+        var ua = (navigator.userAgent || '').toLowerCase();
+        var isLegacyTvBrowser = ua.indexOf('vewd') !== -1 ||
+            ua.indexOf('opera') !== -1 ||
+            ua.indexOf('vestel') !== -1 ||
+            ua.indexOf('mb211') !== -1;
 
         function ensureAudioContext() {
             var AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -123,27 +143,28 @@
             nextAudioTime += audioBuffer.duration;
         }
 
-        // Universal TV-safe double-buffered JPEG loop (works on Panasonic/Opera/Vewd/legacy browsers)
+        // Low-RAM reusable Image loader for Vewd 4.9 / Vestel MB211
         function startFramePolling() {
             if (pollingActive) return;
             pollingActive = true;
             mjpegEl.style.display = 'block';
 
+            var loader = new Image();
             function fetchNext() {
                 if (mode !== 'mjpeg') {
                     pollingActive = false;
                     return;
                 }
-                var loader = new Image();
-                loader.onload = function () {
-                    mjpegEl.src = loader.src;
-                    setTimeout(fetchNext, 10);
-                };
-                loader.onerror = function () {
-                    setTimeout(fetchNext, 150);
-                };
                 loader.src = '/frame.jpg?t=' + (new Date().getTime());
             }
+
+            loader.onload = function () {
+                mjpegEl.src = loader.src;
+                setTimeout(fetchNext, 16);
+            };
+            loader.onerror = function () {
+                setTimeout(fetchNext, 180);
+            };
 
             fetchNext();
         }
@@ -232,20 +253,19 @@
         }
 
         function startStream() {
-            mode = (window.MediaSource && window.WebSocket) ? 'h264' : 'mjpeg';
-            receivedFirstFrame = false;
-
-            if (mode === 'mjpeg') {
+            if (isLegacyTvBrowser || !window.MediaSource || !window.WebSocket) {
                 switchToMjpeg();
                 return;
             }
+
+            mode = 'h264';
+            receivedFirstFrame = false;
 
             var host = window.location.hostname || '192.168.43.1';
             var httpPort = parseInt(window.location.port || '8080', 10);
             var wsPort = httpPort + 1;
             var wsUrl = 'ws://' + host + ':' + wsPort;
 
-            // If TV browser stalls on MSE/WebSocket, switch automatically to universal /frame.jpg
             fallbackTimer = setTimeout(function () {
                 if (mode === 'h264' && !receivedFirstFrame) {
                     switchToMjpeg();
