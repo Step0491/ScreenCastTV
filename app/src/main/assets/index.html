@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>ScreenCast TV Receiver</title>
+    <title>ScreenCast TV</title>
     <style>
         * {
             box-sizing: border-box;
@@ -14,8 +14,6 @@
             width: 100%;
             height: 100%;
             background-color: #000000;
-            color: #ffffff;
-            font-family: sans-serif;
             overflow: hidden;
         }
         #stage {
@@ -23,9 +21,6 @@
             inset: 0;
             width: 100vw;
             height: 100vh;
-            display: flex;
-            align-items: center;
-            justify-content: center;
             background: #000000;
         }
         #remoteVideo, #mjpegView {
@@ -35,65 +30,16 @@
             display: none;
             background: #000000;
         }
-        #remoteVideo.fill, #mjpegView.fill {
-            object-fit: cover;
-        }
-        #hud {
-            position: fixed;
-            top: 16px;
-            left: 16px;
-            padding: 10px 16px;
-            border-radius: 8px;
-            background: rgba(15, 15, 20, 0.85);
-            border: 1px solid rgba(255, 255, 255, 0.18);
-            font-size: 15px;
-            z-index: 10;
-            transition: opacity 0.35s ease;
-        }
-        #controls {
-            position: fixed;
-            bottom: 16px;
-            right: 16px;
-            z-index: 10;
-            display: flex;
-            gap: 10px;
-            transition: opacity 0.35s ease;
-        }
-        .hidden {
-            opacity: 0;
-            pointer-events: none;
-        }
-        button {
-            background: rgba(30, 136, 229, 0.88);
-            color: #ffffff;
-            border: none;
-            border-radius: 6px;
-            padding: 10px 14px;
-            font-size: 14px;
-            cursor: pointer;
-        }
-        button:hover {
-            background: rgba(30, 136, 229, 1);
-        }
     </style>
 </head>
 <body>
 <div id="stage">
     <video id="remoteVideo" autoplay playsinline muted></video>
-    <img id="mjpegView" alt="Screen Stream" />
-    <div id="hud">Connessione al telefono in corso...</div>
-    <div id="controls">
-        <button id="btnScale" onclick="toggleScale()">Riempi Schermo</button>
-        <button id="btnFullscreen" onclick="toggleFullscreen()">Schermo Intero</button>
-        <button id="btnFallback" onclick="switchToMjpeg()">MJPEG</button>
-    </div>
+    <img id="mjpegView" alt="" />
 </div>
 
 <script>
     (function () {
-        var hud = document.getElementById('hud');
-        var controls = document.getElementById('controls');
-        var btnScale = document.getElementById('btnScale');
         var videoEl = document.getElementById('remoteVideo');
         var mjpegEl = document.getElementById('mjpegView');
 
@@ -103,49 +49,73 @@
         var segmentQueue = [];
         var mode = 'init';
         var receivedFirstFrame = false;
-        var isFillMode = false;
-        var hideUiTimer = null;
 
-        function showUiTemporarily() {
-            controls.className = '';
-            if (hideUiTimer) clearTimeout(hideUiTimer);
-            hideUiTimer = setTimeout(function () {
-                controls.className = 'hidden';
-                hud.className = 'hidden';
-            }, 3500);
+        // Lossless low-latency Web Audio player (48kHz stereo PCM Int16LE)
+        var audioCtx = null;
+        var audioSampleRate = 48000;
+        var audioChannels = 2;
+        var nextAudioTime = 0;
+
+        function ensureAudioContext() {
+            var AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return null;
+            if (!audioCtx) {
+                try {
+                    audioCtx = new AudioCtx({ sampleRate: audioSampleRate, latencyHint: 'interactive' });
+                } catch (e) {
+                    audioCtx = new AudioCtx();
+                }
+                nextAudioTime = 0;
+            }
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume().catch(function () {});
+            }
+            return audioCtx;
         }
 
-        document.addEventListener('mousemove', showUiTemporarily);
-        document.addEventListener('keydown', showUiTemporarily);
-        document.addEventListener('click', showUiTemporarily);
-
-        function setStatus(text, autoHide) {
-            hud.textContent = text;
-            hud.className = '';
-            if (autoHide) {
-                showUiTemporarily();
-            }
+        function unlockAudioAndFullscreen() {
+            ensureAudioContext();
         }
 
-        window.toggleScale = function () {
-            isFillMode = !isFillMode;
-            videoEl.className = isFillMode ? 'fill' : '';
-            mjpegEl.className = isFillMode ? 'fill' : '';
-            btnScale.textContent = isFillMode ? 'Adatta Schermo' : 'Riempi Schermo';
-        };
+        document.addEventListener('click', unlockAudioAndFullscreen);
+        document.addEventListener('keydown', unlockAudioAndFullscreen);
+        document.addEventListener('touchstart', unlockAudioAndFullscreen);
 
-        window.toggleFullscreen = function () {
-            var el = document.documentElement;
-            if (!document.fullscreenElement) {
-                if (el.requestFullscreen) el.requestFullscreen();
-                else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
-            } else {
-                if (document.exitFullscreen) document.exitFullscreen();
-                else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+        function playPcmAudio(bytes) {
+            var ctx = ensureAudioContext();
+            if (!ctx || ctx.state !== 'running') return;
+
+            var sampleCount = Math.floor(bytes.byteLength / (2 * audioChannels));
+            if (sampleCount <= 0) return;
+
+            var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+            var audioBuffer = ctx.createBuffer(audioChannels, sampleCount, audioSampleRate);
+            var left = audioBuffer.getChannelData(0);
+            var right = audioChannels > 1 ? audioBuffer.getChannelData(1) : null;
+
+            var offset = 0;
+            for (var i = 0; i < sampleCount; i++) {
+                left[i] = view.getInt16(offset, true) / 32768.0;
+                offset += 2;
+                if (right) {
+                    right[i] = view.getInt16(offset, true) / 32768.0;
+                    offset += 2;
+                }
             }
-        };
 
-        window.switchToMjpeg = function () {
+            var now = ctx.currentTime;
+            if (nextAudioTime < now || nextAudioTime - now > 0.14) {
+                nextAudioTime = now + 0.025;
+            }
+
+            var src = ctx.createBufferSource();
+            src.buffer = audioBuffer;
+            src.connect(ctx.destination);
+            src.start(nextAudioTime);
+            nextAudioTime += audioBuffer.duration;
+        }
+
+        function switchToMjpeg() {
             if (mode === 'mjpeg') return;
             mode = 'mjpeg';
             if (ws) {
@@ -167,12 +137,10 @@
 
             mjpegEl.style.display = 'block';
             mjpegEl.src = '/mjpeg?t=' + Date.now();
-            setStatus('Stream MJPEG attivo', true);
-        };
+        }
 
         function flushQueue() {
             if (!sourceBuffer || sourceBuffer.updating || segmentQueue.length === 0) return;
-
             var chunk = segmentQueue.shift();
             try {
                 sourceBuffer.appendBuffer(chunk);
@@ -185,7 +153,6 @@
             try {
                 if (videoEl.buffered && videoEl.buffered.length > 0) {
                     var end = videoEl.buffered.end(videoEl.buffered.length - 1);
-                    // Aggressive low-latency sync for gaming (<120ms target)
                     if (end - videoEl.currentTime > 0.12) {
                         videoEl.currentTime = end - 0.02;
                     }
@@ -205,7 +172,6 @@
                 return;
             }
 
-            // Reset MSE cleanly (also handles portrait <-> landscape rotation)
             segmentQueue = [];
             sourceBuffer = null;
             mediaSource = new MediaSource();
@@ -233,7 +199,6 @@
         function startH264Stream() {
             mode = 'h264';
             receivedFirstFrame = false;
-            setStatus('Connessione H.264 Low-Latency...', false);
 
             var host = window.location.hostname || '192.168.43.1';
             var wsUrl = 'ws://' + host + ':8081';
@@ -256,7 +221,6 @@
                 if (mode === 'h264' && !receivedFirstFrame) {
                     switchToMjpeg();
                 } else if (mode === 'h264') {
-                    setStatus('Riconnessione...', false);
                     setTimeout(startH264Stream, 1000);
                 }
             };
@@ -270,23 +234,32 @@
                         if (msg.type === 'force_mjpeg') {
                             switchToMjpeg();
                         } else if (msg.type === 'init' && msg.codec) {
+                            if (msg.sampleRate) audioSampleRate = msg.sampleRate;
+                            if (msg.channels) audioChannels = msg.channels;
+                            ensureAudioContext();
                             setupMse(msg.codec);
                         }
                     } catch (e) {}
                     return;
                 }
 
-                if (!receivedFirstFrame) {
-                    receivedFirstFrame = true;
-                    setStatus('H.264 FHD Low-Latency attivo', true);
-                }
+                var raw = new Uint8Array(event.data);
+                if (raw.length < 2) return;
+                var packetType = raw[0];
+                var payload = raw.subarray(1);
 
-                // Keep queue tiny for gaming responsiveness
-                if (segmentQueue.length > 4) {
-                    segmentQueue = segmentQueue.slice(-1);
+                if (packetType === 1) {
+                    if (!receivedFirstFrame) {
+                        receivedFirstFrame = true;
+                    }
+                    if (segmentQueue.length > 4) {
+                        segmentQueue = segmentQueue.slice(-1);
+                    }
+                    segmentQueue.push(payload);
+                    flushQueue();
+                } else if (packetType === 2) {
+                    playPcmAudio(payload);
                 }
-                segmentQueue.push(new Uint8Array(event.data));
-                flushQueue();
             };
         }
 

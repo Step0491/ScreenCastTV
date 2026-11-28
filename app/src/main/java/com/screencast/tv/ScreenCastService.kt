@@ -1,5 +1,6 @@
 package com.screencast.tv
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -19,6 +21,7 @@ import android.os.Looper
 import android.view.Display
 import android.view.Surface
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import org.java_websocket.WebSocket
 
 class ScreenCastService : Service() {
@@ -48,6 +51,7 @@ class ScreenCastService : Service() {
     private var virtualDisplay: VirtualDisplay? = null
     private var h264Caster: H264Caster? = null
     private var mjpegCaster: MjpegCaster? = null
+    private var audioCaster: AudioCaster? = null
     private var displayManager: DisplayManager? = null
 
     private var shortSide: Int = 1080
@@ -266,7 +270,17 @@ class ScreenCastService : Service() {
         )
         webServer = server
         server.start()
-        emitStatus("Server attivo. Apri http://${NetworkUtils.getLocalIpAddress()}:8080 sulla TV", true)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            audioCaster = AudioCaster(projection) { pcmBytes ->
+                webServer?.broadcastAudioPcm(pcmBytes)
+            }.also { it.start() }
+        }
+
+        emitStatus("Server attivo (Video+Audio). Apri http://${NetworkUtils.getLocalIpAddress()}:8080 sulla TV", true)
     }
 
     @Synchronized
@@ -331,6 +345,9 @@ class ScreenCastService : Service() {
 
         webServer?.stop()
         webServer = null
+
+        audioCaster?.stop()
+        audioCaster = null
 
         h264Caster?.stop()
         h264Caster = null

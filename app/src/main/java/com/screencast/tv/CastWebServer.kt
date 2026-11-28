@@ -23,6 +23,11 @@ class CastWebServer(
     private val listener: Listener
 ) {
 
+    companion object {
+        private const val PACKET_VIDEO: Byte = 0x01
+        private const val PACKET_AUDIO: Byte = 0x02
+    }
+
     interface Listener {
         fun onH264ClientReady(client: WebSocket)
         fun onMjpegClientConnected()
@@ -33,7 +38,7 @@ class CastWebServer(
     private var httpServerSocket: ServerSocket? = null
     private val httpExecutor = Executors.newCachedThreadPool()
     private val mjpegClients = CopyOnWriteArrayList<BufferedOutputStream>()
-    private val h264Clients = ConcurrentHashMap<WebSocket, Boolean>() // value = syncedWithKeyframe
+    private val h264Clients = ConcurrentHashMap<WebSocket, Boolean>()
     private var wsServer: StreamWebSocketServer? = null
 
     fun start() {
@@ -64,16 +69,25 @@ class CastWebServer(
         wsServer = null
     }
 
+    private fun framePacket(type: Byte, payload: ByteArray): ByteArray {
+        val out = ByteArray(payload.size + 1)
+        out[0] = type
+        System.arraycopy(payload, 0, out, 1, payload.size)
+        return out
+    }
+
     fun sendH264InitToClient(client: WebSocket, codecString: String, initSegment: ByteArray) {
         if (!client.isOpen) return
         try {
             val meta = JSONObject().apply {
                 put("type", "init")
                 put("codec", "video/mp4; codecs=\"$codecString\"")
+                put("sampleRate", AudioCaster.SAMPLE_RATE)
+                put("channels", AudioCaster.CHANNELS)
             }
             client.send(meta.toString())
-            client.send(initSegment)
-            h264Clients[client] = false // wait for next IDR keyframe
+            client.send(framePacket(PACKET_VIDEO, initSegment))
+            h264Clients[client] = false
         } catch (_: Exception) {
             h264Clients.remove(client)
         }
@@ -87,6 +101,7 @@ class CastWebServer(
 
     fun broadcastH264Segment(segmentBytes: ByteArray, isKeyFrame: Boolean) {
         if (h264Clients.isEmpty()) return
+        val framed = framePacket(PACKET_VIDEO, segmentBytes)
         for ((client, synced) in h264Clients) {
             if (!client.isOpen) {
                 h264Clients.remove(client)
@@ -98,7 +113,23 @@ class CastWebServer(
                 h264Clients[client] = true
             }
             try {
-                client.send(segmentBytes)
+                client.send(framed)
+            } catch (_: Exception) {
+                h264Clients.remove(client)
+            }
+        }
+    }
+
+    fun broadcastAudioPcm(pcmBytes: ByteArray) {
+        if (h264Clients.isEmpty()) return
+        val framed = framePacket(PACKET_AUDIO, pcmBytes)
+        for (client in h264Clients.keys) {
+            if (!client.isOpen) {
+                h264Clients.remove(client)
+                continue
+            }
+            try {
+                client.send(framed)
             } catch (_: Exception) {
                 h264Clients.remove(client)
             }
@@ -143,9 +174,7 @@ class CastWebServer(
                     val socket = server.accept()
                     httpExecutor.execute { handleHttpClient(socket) }
                 }
-            } catch (_: Exception) {
-                // Socket closed on stop
-            }
+            } catch (_: Exception) {}
         }
     }
 
