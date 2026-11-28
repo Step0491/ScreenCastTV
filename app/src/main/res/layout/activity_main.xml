@@ -75,28 +75,23 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
+                android:gravity="center_vertical"
                 android:orientation="horizontal">
 
-                <EditText
-                    android:id="@+id/etManualIp"
+                <Spinner
+                    android:id="@+id/spinnerIp"
                     android:layout_width="0dp"
                     android:layout_height="44dp"
-                    android:layout_weight="1.8"
+                    android:layout_weight="1.9"
                     android:background="@drawable/bg_input"
-                    android:hint="IP (es. 192.168.43.1)"
-                    android:inputType="text"
-                    android:paddingHorizontal="12dp"
-                    android:singleLine="true"
-                    android:textColor="#F1F5F9"
-                    android:textColorHint="#64748B"
-                    android:textSize="14sp" />
+                    android:paddingHorizontal="8dp" />
 
                 <EditText
                     android:id="@+id/etManualPort"
                     android:layout_width="0dp"
                     android:layout_height="44dp"
                     android:layout_marginStart="8dp"
-                    android:layout_weight="0.9"
+                    android:layout_weight="0.8"
                     android:background="@drawable/bg_input"
                     android:hint="Porta"
                     android:inputType="number"
@@ -114,7 +109,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="Rileva IP Automaticamente"
+                android:text="Aggiorna Lista IP"
                 android:textColor="#38BDF8"
                 android:textSize="13sp" />
         </LinearLayout>

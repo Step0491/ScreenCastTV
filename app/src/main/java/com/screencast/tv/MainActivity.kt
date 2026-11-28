@@ -16,6 +16,8 @@ import android.text.TextWatcher
 import android.util.DisplayMetrics
 import android.view.View
 import android.view.WindowManager
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -36,6 +38,7 @@ class MainActivity : AppCompatActivity() {
     private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var pendingUpdateInfo: AppUpdater.UpdateInfo? = null
     private var pendingInstallApk: File? = null
+    private var availableIps: List<NetworkUtils.InterfaceIp> = emptyList()
 
     private val permissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -106,8 +109,13 @@ class MainActivity : AppCompatActivity() {
                 updateUrlPreview()
             }
         }
-        binding.etManualIp.addTextChangedListener(watcher)
         binding.etManualPort.addTextChangedListener(watcher)
+        binding.spinnerIp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                updateUrlPreview()
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
     }
 
     private fun setupPresetSelectors() {
@@ -142,8 +150,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun getSelectedIp(): String {
-        val manual = binding.etManualIp.text?.toString()?.trim().orEmpty()
-        return if (manual.isNotEmpty()) manual else NetworkUtils.getLocalIpAddress()
+        val idx = binding.spinnerIp.selectedItemPosition
+        return availableIps.getOrNull(idx)?.ip ?: NetworkUtils.getLocalIpAddress()
     }
 
     private fun getSelectedPort(): Int {
@@ -268,8 +276,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshIpAddress() {
-        val ip = NetworkUtils.getLocalIpAddress()
-        binding.etManualIp.setText(ip)
+        availableIps = NetworkUtils.getAvailableIpAddresses()
+        val labels = if (availableIps.isNotEmpty()) {
+            availableIps.map { it.displayLabel() }
+        } else {
+            listOf("192.168.43.1 (Default)")
+        }
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        binding.spinnerIp.adapter = adapter
         updateUrlPreview()
     }
 
@@ -353,7 +369,7 @@ class MainActivity : AppCompatActivity() {
         binding.rgQuality.isEnabled = !isCasting
         binding.rgMode.isEnabled = !isCasting
         binding.cbHighFps.isEnabled = !isCasting
-        binding.etManualIp.isEnabled = !isCasting
+        binding.spinnerIp.isEnabled = !isCasting
         binding.etManualPort.isEnabled = !isCasting
     }
 

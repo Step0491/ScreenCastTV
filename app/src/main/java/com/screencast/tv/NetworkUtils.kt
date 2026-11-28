@@ -5,15 +5,32 @@ import java.net.NetworkInterface
 
 object NetworkUtils {
 
+    data class InterfaceIp(
+        val ip: String,
+        val interfaceName: String,
+        val priority: Int
+    ) {
+        fun displayLabel(): String {
+            val tag = when {
+                ip.startsWith("192.168.43.") || interfaceName.startsWith("ap") ||
+                    interfaceName.startsWith("swlan") || interfaceName.startsWith("softap") -> "Hotspot"
+                interfaceName.startsWith("wlan") -> "Wi-Fi"
+                interfaceName.startsWith("rndis") -> "USB"
+                interfaceName.startsWith("eth") -> "Ethernet"
+                else -> interfaceName
+            }
+            return "$ip ($tag)"
+        }
+    }
+
     private val preferredInterfacePrefixes = listOf(
         "ap", "swlan", "wlan", "softap", "rndis", "eth"
     )
 
-    fun getLocalIpAddress(): String {
-        val candidates = mutableListOf<Pair<Int, String>>()
-
+    fun getAvailableIpAddresses(): List<InterfaceIp> {
+        val list = mutableListOf<InterfaceIp>()
         try {
-            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return "192.168.43.1"
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
             for (intf in interfaces) {
                 if (!intf.isUp || intf.isLoopback) continue
                 val name = intf.name.lowercase()
@@ -21,16 +38,18 @@ object NetworkUtils {
                 for (addr in addresses) {
                     if (addr is Inet4Address && !addr.isLoopbackAddress) {
                         val ip = addr.hostAddress ?: continue
-                        val priority = computePriority(name, ip)
-                        candidates.add(priority to ip)
+                        list.add(InterfaceIp(ip, name, computePriority(name, ip)))
                     }
                 }
             }
         } catch (_: Exception) {
-            return "192.168.43.1"
+            return emptyList()
         }
+        return list.sortedBy { it.priority }.distinctBy { it.ip }
+    }
 
-        return candidates.minByOrNull { it.first }?.second ?: "192.168.43.1"
+    fun getLocalIpAddress(): String {
+        return getAvailableIpAddresses().firstOrNull()?.ip ?: "192.168.43.1"
     }
 
     private fun computePriority(ifName: String, ip: String): Int {
