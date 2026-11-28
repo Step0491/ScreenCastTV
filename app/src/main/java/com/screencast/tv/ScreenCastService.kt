@@ -147,9 +147,17 @@ class ScreenCastService : Service() {
         val engine = activeEngine ?: return
 
         updateDimensionsForOrientation(isLandscape)
-        val newSurface = prepareEngine(engine, forceRestart = true) ?: return
-        vd.resize(currentWidth, currentHeight, densityDpi)
-        vd.surface = newSurface
+        val oldH264 = h264Caster
+        val oldMjpeg = mjpegCaster
+        val newSurface = createEngineSurface(engine) ?: return
+        try {
+            vd.resize(currentWidth, currentHeight, densityDpi)
+            vd.surface = newSurface
+        } catch (_: Exception) {
+            return
+        }
+        if (oldH264 !== h264Caster) oldH264?.stop()
+        if (oldMjpeg !== mjpegCaster) oldMjpeg?.stop()
 
         val orientLabel = if (isLandscape) "Orizzontale" else "Verticale"
         emitStatus("Orientamento $orientLabel (${currentWidth}x${currentHeight})", true)
@@ -222,7 +230,7 @@ class ScreenCastService : Service() {
         }, mainHandler)
 
         val initialEngine = if (preferredMode == "mjpeg") "mjpeg" else "h264"
-        val initialSurface = prepareEngine(initialEngine, forceRestart = true)
+        val initialSurface = createEngineSurface(initialEngine)
         if (initialSurface == null) {
             emitStatus("Impossibile avviare il codificatore video", false)
             stopCasting()
@@ -291,18 +299,18 @@ class ScreenCastService : Service() {
     @Synchronized
     private fun switchEngine(engine: String) {
         if (activeEngine == engine) return
-        val newSurface = prepareEngine(engine, forceRestart = true) ?: return
-        virtualDisplay?.surface = newSurface
+        val oldH264 = h264Caster
+        val oldMjpeg = mjpegCaster
+        val newSurface = createEngineSurface(engine) ?: return
+        try {
+            virtualDisplay?.surface = newSurface
+        } catch (_: Exception) {}
+        if (oldH264 !== h264Caster) oldH264?.stop()
+        if (oldMjpeg !== mjpegCaster) oldMjpeg?.stop()
     }
 
-    private fun prepareEngine(engine: String, forceRestart: Boolean): Surface? {
-        if (!forceRestart && activeEngine == engine) {
-            return null
-        }
+    private fun createEngineSurface(engine: String): Surface? {
         return if (engine == "mjpeg") {
-            h264Caster?.stop()
-            h264Caster = null
-            mjpegCaster?.stop()
             val mjpeg = MjpegCaster(
                 width = currentWidth,
                 height = currentHeight,
@@ -310,12 +318,10 @@ class ScreenCastService : Service() {
             )
             val surface = mjpeg.start()
             mjpegCaster = mjpeg
+            h264Caster = null
             activeEngine = "mjpeg"
             surface
         } else {
-            mjpegCaster?.stop()
-            mjpegCaster = null
-            h264Caster?.stop()
             val h264 = H264Caster(
                 width = currentWidth,
                 height = currentHeight,
@@ -335,6 +341,7 @@ class ScreenCastService : Service() {
             val surface = h264.start()
             if (surface != null) {
                 h264Caster = h264
+                mjpegCaster = null
                 activeEngine = "h264"
             }
             surface

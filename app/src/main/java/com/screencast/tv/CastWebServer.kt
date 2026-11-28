@@ -187,97 +187,97 @@ class CastWebServer(
     private fun handleHttpClient(socket: Socket) {
         try {
             socket.tcpNoDelay = true
+            socket.soTimeout = 10_000
             val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
-            val requestLine = reader.readLine() ?: run {
-                socket.close()
-                return
-            }
-
-            var line = reader.readLine()
-            while (!line.isNullOrEmpty()) {
-                line = reader.readLine()
-            }
-
-            val path = requestLine.split(" ").getOrNull(1) ?: "/"
             val out = BufferedOutputStream(socket.getOutputStream())
 
-            when {
-                path.startsWith("/frame.jpg") -> {
-                    listener.onMjpegClientConnected()
-                    var frame = latestJpegFrame
-                    var waited = 0
-                    while (frame == null && waited < 400 && running.get()) {
-                        Thread.sleep(20)
-                        waited += 20
-                        frame = latestJpegFrame
+            while (running.get() && !socket.isClosed) {
+                val requestLine = reader.readLine() ?: break
+                if (requestLine.isBlank()) continue
+
+                var line = reader.readLine()
+                while (!line.isNullOrEmpty()) {
+                    line = reader.readLine()
+                }
+
+                val path = requestLine.split(" ").getOrNull(1) ?: "/"
+
+                when {
+                    path.startsWith("/frame.jpg") -> {
+                        listener.onMjpegClientConnected()
+                        var frame = latestJpegFrame
+                        var waited = 0
+                        while (frame == null && waited < 400 && running.get()) {
+                            Thread.sleep(15)
+                            waited += 15
+                            frame = latestJpegFrame
+                        }
+                        if (frame != null) {
+                            val headers = (
+                                "HTTP/1.1 200 OK\r\n" +
+                                    "Content-Type: image/jpeg\r\n" +
+                                    "Content-Length: ${frame.size}\r\n" +
+                                    "Cache-Control: no-cache, no-store, must-revalidate\r\n" +
+                                    "Connection: keep-alive\r\n\r\n"
+                                ).toByteArray(Charsets.US_ASCII)
+                            out.write(headers)
+                            out.write(frame)
+                            out.flush()
+                        } else {
+                            val headers = (
+                                "HTTP/1.1 204 No Content\r\n" +
+                                    "Content-Length: 0\r\n" +
+                                    "Connection: keep-alive\r\n\r\n"
+                                ).toByteArray(Charsets.US_ASCII)
+                            out.write(headers)
+                            out.flush()
+                        }
                     }
-                    if (frame != null) {
+
+                    path.startsWith("/mjpeg") -> {
                         val headers = (
                             "HTTP/1.1 200 OK\r\n" +
-                                "Content-Type: image/jpeg\r\n" +
-                                "Content-Length: ${frame.size}\r\n" +
                                 "Cache-Control: no-cache, no-store, must-revalidate\r\n" +
                                 "Pragma: no-cache\r\n" +
-                                "Connection: close\r\n\r\n"
+                                "Connection: close\r\n" +
+                                "Content-Type: multipart/x-mixed-replace; boundary=frame\r\n\r\n"
                             ).toByteArray(Charsets.US_ASCII)
                         out.write(headers)
-                        out.write(frame)
                         out.flush()
-                    } else {
+                        mjpegClients.add(out)
+                        listener.onMjpegClientConnected()
+                        return // Keep socket open in mjpegClients
+                    }
+
+                    path == "/" || path.startsWith("/index") -> {
+                        val htmlBytes = loadIndexHtml()
                         val headers = (
-                            "HTTP/1.1 204 No Content\r\n" +
-                                "Cache-Control: no-cache\r\n" +
-                                "Connection: close\r\n\r\n"
+                            "HTTP/1.1 200 OK\r\n" +
+                                "Content-Type: text/html; charset=utf-8\r\n" +
+                                "Content-Length: ${htmlBytes.size}\r\n" +
+                                "Cache-Control: no-cache, no-store, must-revalidate\r\n" +
+                                "Connection: keep-alive\r\n\r\n"
                             ).toByteArray(Charsets.US_ASCII)
                         out.write(headers)
+                        out.write(htmlBytes)
                         out.flush()
                     }
-                    socket.close()
-                }
 
-                path.startsWith("/mjpeg") -> {
-                    val headers = (
-                        "HTTP/1.1 200 OK\r\n" +
-                            "Cache-Control: no-cache, no-store, must-revalidate\r\n" +
-                            "Pragma: no-cache\r\n" +
-                            "Connection: close\r\n" +
-                            "Content-Type: multipart/x-mixed-replace; boundary=frame\r\n\r\n"
-                        ).toByteArray(Charsets.US_ASCII)
-                    out.write(headers)
-                    out.flush()
-                    mjpegClients.add(out)
-                    listener.onMjpegClientConnected()
-                }
-
-                path == "/" || path.startsWith("/index") -> {
-                    val htmlBytes = loadIndexHtml()
-                    val headers = (
-                        "HTTP/1.1 200 OK\r\n" +
-                            "Content-Type: text/html; charset=utf-8\r\n" +
-                            "Content-Length: ${htmlBytes.size}\r\n" +
-                            "Cache-Control: no-cache, no-store, must-revalidate\r\n" +
-                            "Connection: close\r\n\r\n"
-                        ).toByteArray(Charsets.US_ASCII)
-                    out.write(headers)
-                    out.write(htmlBytes)
-                    out.flush()
-                    socket.close()
-                }
-
-                else -> {
-                    val body = "Not Found".toByteArray(Charsets.US_ASCII)
-                    val headers = (
-                        "HTTP/1.1 404 Not Found\r\n" +
-                            "Content-Length: ${body.size}\r\n" +
-                            "Connection: close\r\n\r\n"
-                        ).toByteArray(Charsets.US_ASCII)
-                    out.write(headers)
-                    out.write(body)
-                    out.flush()
-                    socket.close()
+                    else -> {
+                        val body = "Not Found".toByteArray(Charsets.US_ASCII)
+                        val headers = (
+                            "HTTP/1.1 404 Not Found\r\n" +
+                                "Content-Length: ${body.size}\r\n" +
+                                "Connection: keep-alive\r\n\r\n"
+                            ).toByteArray(Charsets.US_ASCII)
+                        out.write(headers)
+                        out.write(body)
+                        out.flush()
+                    }
                 }
             }
         } catch (_: Exception) {
+        } finally {
             try {
                 socket.close()
             } catch (_: Exception) {}
