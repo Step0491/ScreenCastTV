@@ -109,26 +109,66 @@
         document.addEventListener('keydown', unlockAudio);
         document.addEventListener('touchstart', unlockAudio);
 
+        var IMA_INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+        var IMA_STEP_TABLE = [
+            7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+            50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230,
+            253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
+            1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327,
+            3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442,
+            11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+        ];
+
         function playPcmAudio(bytes) {
             var ctx = ensureAudioContext();
             if (!ctx || ctx.state !== 'running') return;
-
-            var sampleCount = Math.floor(bytes.byteLength / (2 * audioChannels));
-            if (sampleCount <= 0) return;
+            if (bytes.byteLength < 9) return;
 
             var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-            var audioBuffer = ctx.createBuffer(audioChannels, sampleCount, audioSampleRate);
-            var left = audioBuffer.getChannelData(0);
-            var right = audioChannels > 1 ? audioBuffer.getChannelData(1) : null;
+            var predL = view.getInt16(0, true);
+            var idxL = view.getUint8(2);
+            var predR = view.getInt16(4, true);
+            var idxR = view.getUint8(6);
 
-            var offset = 0;
-            for (var i = 0; i < sampleCount; i++) {
-                left[i] = view.getInt16(offset, true) / 32768.0;
-                offset += 2;
-                if (right) {
-                    right[i] = view.getInt16(offset, true) / 32768.0;
-                    offset += 2;
-                }
+            var dataLen = bytes.byteLength - 8;
+            var sampleCount = 1 + dataLen;
+            var audioBuffer = ctx.createBuffer(2, sampleCount, audioSampleRate);
+            var left = audioBuffer.getChannelData(0);
+            var right = audioBuffer.getChannelData(1);
+
+            left[0] = predL / 32768.0;
+            right[0] = predR / 32768.0;
+
+            for (var i = 0; i < dataLen; i++) {
+                var b = bytes[8 + i];
+                var nibL = b & 0x0F;
+                var nibR = (b >> 4) & 0x0F;
+
+                var stepL = IMA_STEP_TABLE[idxL];
+                var diffL = stepL >> 3;
+                if (nibL & 4) diffL += stepL;
+                if (nibL & 2) diffL += stepL >> 1;
+                if (nibL & 1) diffL += stepL >> 2;
+                predL = (nibL & 8) ? (predL - diffL) : (predL + diffL);
+                if (predL > 32767) predL = 32767;
+                else if (predL < -32768) predL = -32768;
+                idxL += IMA_INDEX_TABLE[nibL];
+                if (idxL < 0) idxL = 0;
+                else if (idxL > 88) idxL = 88;
+                left[i + 1] = predL / 32768.0;
+
+                var stepR = IMA_STEP_TABLE[idxR];
+                var diffR = stepR >> 3;
+                if (nibR & 4) diffR += stepR;
+                if (nibR & 2) diffR += stepR >> 1;
+                if (nibR & 1) diffR += stepR >> 2;
+                predR = (nibR & 8) ? (predR - diffR) : (predR + diffR);
+                if (predR > 32767) predR = 32767;
+                else if (predR < -32768) predR = -32768;
+                idxR += IMA_INDEX_TABLE[nibR];
+                if (idxR < 0) idxR = 0;
+                else if (idxR > 88) idxR = 88;
+                right[i + 1] = predR / 32768.0;
             }
 
             var now = ctx.currentTime;

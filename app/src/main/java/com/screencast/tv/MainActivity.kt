@@ -34,7 +34,6 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private var isCasting = false
-    private var updatingPreset = false
     private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var pendingUpdateInfo: AppUpdater.UpdateInfo? = null
     private var pendingInstallApk: File? = null
@@ -75,9 +74,8 @@ class MainActivity : AppCompatActivity() {
             "Versione: ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})"
 
         setupAddressEditors()
-        setupPresetSelectors()
         refreshIpAddress()
-        updateUiState("Pronto. Attiva Hotspot e connetti la TV.")
+        updateUiState("Pronto. Connetti il dispositivo alla stessa rete e apri l'URL.")
 
         binding.btnRefreshIp.setOnClickListener {
             refreshIpAddress()
@@ -116,37 +114,6 @@ class MainActivity : AppCompatActivity() {
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
-    }
-
-    private fun setupPresetSelectors() {
-        binding.rgPreset.setOnCheckedChangeListener { _, checkedId ->
-            if (updatingPreset) return@setOnCheckedChangeListener
-            updatingPreset = true
-            when (checkedId) {
-                R.id.rbPresetFps -> {
-                    binding.rbHd.isChecked = true
-                    binding.cbHighFps.isChecked = true
-                    binding.rbAuto.isChecked = true
-                }
-                R.id.rbPresetFilm -> {
-                    binding.rbFhd.isChecked = true
-                    binding.cbHighFps.isChecked = false
-                    binding.rbAuto.isChecked = true
-                }
-            }
-            updatingPreset = false
-        }
-
-        val markCustom = {
-            if (!updatingPreset) {
-                updatingPreset = true
-                binding.rbPresetCustom.isChecked = true
-                updatingPreset = false
-            }
-        }
-        binding.rgQuality.setOnCheckedChangeListener { _, _ -> markCustom() }
-        binding.rgMode.setOnCheckedChangeListener { _, _ -> markCustom() }
-        binding.cbHighFps.setOnCheckedChangeListener { _, _ -> markCustom() }
     }
 
     private fun getSelectedIp(): String {
@@ -321,19 +288,14 @@ class MainActivity : AppCompatActivity() {
         updateUrlPreview()
 
         val (nativeW, nativeH, density) = getScreenMetrics()
-        val (targetW, targetH, bitrate) = when (binding.rgQuality.checkedRadioButtonId) {
-            R.id.rbNative -> Triple(even(nativeW), even(nativeH), 8_000_000)
-            R.id.rbHd -> scaleToMaxSide(nativeW, nativeH, 1280, 3_500_000)
-            else -> scaleToMaxSide(nativeW, nativeH, 1920, 5_500_000)
-        }
+        val isGamesMode = binding.rgPreset.checkedRadioButtonId == R.id.rbPresetGames
 
-        val mode = when (binding.rgMode.checkedRadioButtonId) {
-            R.id.rbH264 -> "h264"
-            R.id.rbMjpeg -> "mjpeg"
-            else -> "auto"
+        val (targetW, targetH, bitrate) = if (isGamesMode) {
+            scaleToMaxSide(nativeW, nativeH, 1280, 4_000_000)
+        } else {
+            scaleToMaxSide(nativeW, nativeH, 1920, 6_000_000)
         }
-
-        val fps = if (binding.cbHighFps.isChecked) 60 else 30
+        val fps = if (isGamesMode) 60 else 30
 
         val intent = Intent(this, ScreenCastService::class.java).apply {
             action = ScreenCastService.ACTION_START
@@ -344,17 +306,14 @@ class MainActivity : AppCompatActivity() {
             putExtra(ScreenCastService.EXTRA_DENSITY, density)
             putExtra(ScreenCastService.EXTRA_FPS, fps)
             putExtra(ScreenCastService.EXTRA_BITRATE, bitrate)
-            putExtra(ScreenCastService.EXTRA_MODE, mode)
+            putExtra(ScreenCastService.EXTRA_MODE, "auto")
             putExtra(ScreenCastService.EXTRA_HTTP_PORT, selectedPort)
             putExtra(ScreenCastService.EXTRA_DISPLAY_IP, selectedIp)
-            putExtra(
-                ScreenCastService.EXTRA_UDP_TARGET,
-                binding.etUdpTarget.text?.toString()?.trim().orEmpty()
-            )
         }
         ContextCompat.startForegroundService(this, intent)
         isCasting = true
-        updateUiState("Avvio trasmissione ${targetW}x${targetH} @ ${fps}fps su :$selectedPort...")
+        val modeLabel = if (isGamesMode) "Giochi 60 FPS" else "Film FHD 30 FPS"
+        updateUiState("Avvio $modeLabel (${targetW}x${targetH}) su :$selectedPort...")
     }
 
     private fun stopCastService() {
@@ -370,12 +329,8 @@ class MainActivity : AppCompatActivity() {
         binding.tvStatus.text = status
         binding.btnToggleCast.text = if (isCasting) "Ferma Trasmissione" else "Avvia Trasmissione"
         binding.rgPreset.isEnabled = !isCasting
-        binding.rgQuality.isEnabled = !isCasting
-        binding.rgMode.isEnabled = !isCasting
-        binding.cbHighFps.isEnabled = !isCasting
         binding.spinnerIp.isEnabled = !isCasting
         binding.etManualPort.isEnabled = !isCasting
-        binding.etUdpTarget.isEnabled = !isCasting
     }
 
     private fun getScreenMetrics(): Triple<Int, Int, Int> {

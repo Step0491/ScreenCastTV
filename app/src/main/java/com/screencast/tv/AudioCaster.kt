@@ -70,8 +70,11 @@ class AudioCaster(
                 while (running.get()) {
                     val read = record.read(buf, 0, buf.size, AudioRecord.READ_BLOCKING)
                     if (read > 0) {
-                        val payload = if (read == buf.size) buf.copyOf() else buf.copyOf(read)
-                        onPcmChunk(payload)
+                        val raw = if (read == buf.size) buf else buf.copyOf(read)
+                        val compressed = ImaAdpcmCodec.encodeStereoBlock(raw)
+                        if (compressed.isNotEmpty()) {
+                            onPcmChunk(compressed)
+                        }
                     } else if (read < 0) {
                         break
                     }
