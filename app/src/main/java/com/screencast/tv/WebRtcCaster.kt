@@ -70,6 +70,8 @@ class WebRtcCaster(
     private var lastOfferRequestMs = 0L
     private var remoteDescriptionSet = false
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
+    private var statsThread: Thread? = null
+    private val statsRunning = AtomicBoolean(false)
 
     private val iceServers = listOf(
         PeerConnection.IceServer.builder("stun:stun.relay.metered.ca:80").createIceServer(),
@@ -302,12 +304,18 @@ class WebRtcCaster(
                     PeerConnection.IceConnectionState.CHECKING ->
                         onStateChanged("Connessione P2P in corso (ICE checking)...")
                     PeerConnection.IceConnectionState.CONNECTED,
-                    PeerConnection.IceConnectionState.COMPLETED ->
+                    PeerConnection.IceConnectionState.COMPLETED -> {
                         onStateChanged("Connesso WebRTC (${width}x${height})")
-                    PeerConnection.IceConnectionState.DISCONNECTED ->
+                        startStatsMonitor()
+                    }
+                    PeerConnection.IceConnectionState.DISCONNECTED -> {
+                        stopStatsMonitor()
                         onStateChanged("Ricevitore disconnesso, in attesa...")
-                    PeerConnection.IceConnectionState.FAILED ->
+                    }
+                    PeerConnection.IceConnectionState.FAILED -> {
+                        stopStatsMonitor()
                         onStateChanged("Connessione ICE fallita")
+                    }
                     else -> {}
                 }
             }
@@ -427,7 +435,46 @@ class WebRtcCaster(
         } catch (_: Exception) {}
     }
 
+    private fun startStatsMonitor() {
+        if (!statsRunning.compareAndSet(false, true)) return
+        statsThread = Thread({
+            while (statsRunning.get()) {
+                try {
+                    Thread.sleep(2000)
+                    val pc = peerConnection ?: continue
+                    val captured = videoCapturer?.numCapturedFrames ?: 0L
+                    pc.getStats { report ->
+                        var sentPackets = 0L
+                        var framesEncoded = 0L
+                        for (stat in report.statsMap.values) {
+                            if (stat.type == "outbound-rtp" &&
+                                stat.members["kind"]?.toString() == "video"
+                            ) {
+                                sentPackets = (stat.members["packetsSent"] as? Number)?.toLong() ?: 0L
+                                framesEncoded = (stat.members["framesEncoded"] as? Number)?.toLong() ?: 0L
+                            }
+                        }
+                        onStateChanged(
+                            "WebRTC (${width}x${height}) · Cap:$captured · Enc:$framesEncoded · Pkt:$sentPackets"
+                        )
+                    }
+                } catch (_: InterruptedException) {
+                    break
+                } catch (_: Exception) {}
+            }
+        }, "WebRtcStatsThread").apply { start() }
+    }
+
+    private fun stopStatsMonitor() {
+        statsRunning.set(false)
+        try {
+            statsThread?.interrupt()
+        } catch (_: Exception) {}
+        statsThread = null
+    }
+
     fun stop() {
+        stopStatsMonitor()
         audioRunning.set(false)
         try {
             internalAudioRecord?.stop()

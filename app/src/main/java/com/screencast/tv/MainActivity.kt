@@ -420,5 +420,8 @@ class MainActivity : AppCompatActivity() {
         return Triple(newW, newH, bitrate)
     }
 
-    private fun even(value: Int): Int = if (value % 2 == 0) value else value - 1
+    private fun even(value: Int): Int {
+        val aligned = (value / 16) * 16
+        return if (aligned >= 64) aligned else if (value % 2 == 0) value else value - 1
+    }
 }

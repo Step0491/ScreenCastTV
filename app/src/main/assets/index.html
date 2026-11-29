@@ -170,6 +170,7 @@
         var ws = null;
         var pc = null;
         var pendingCandidates = [];
+        var statsTimer = null;
         var activeRoom = '';
         var isRelayHost = (window.location.protocol === 'https:' ||
             window.location.hostname.indexOf('onrender.com') !== -1);
@@ -211,11 +212,45 @@
         }
 
         function closePeer() {
+            if (statsTimer) {
+                clearInterval(statsTimer);
+                statsTimer = null;
+            }
             if (pc) {
                 try { pc.close(); } catch (e) {}
                 pc = null;
             }
             pendingCandidates = [];
+        }
+
+        function startStatsPolling() {
+            if (statsTimer) clearInterval(statsTimer);
+            statsTimer = setInterval(function () {
+                if (!pc) return;
+                if (videoEl.videoWidth > 0 && !videoEl.paused) {
+                    hideStatus();
+                    return;
+                }
+                if (pc.getStats) {
+                    pc.getStats(null).then(function (stats) {
+                        var pkts = 0;
+                        var dec = 0;
+                        stats.forEach(function (report) {
+                            if (report.type === 'inbound-rtp' && report.kind === 'video') {
+                                pkts = report.packetsReceived || 0;
+                                dec = report.framesDecoded || 0;
+                            }
+                        });
+                        showStatus(
+                            'P2P: ' + pc.iceConnectionState +
+                            ' · RxPkt: ' + pkts +
+                            ' · Dec: ' + dec +
+                            ' · Video: ' + videoEl.videoWidth + 'x' + videoEl.videoHeight +
+                            (videoEl.paused ? ' (in pausa)' : '')
+                        );
+                    }).catch(function () {});
+                }
+            }, 1000);
         }
 
         function unlockAudio() {
@@ -240,6 +275,7 @@
 
             showStatus('Offerta ricevuta. Negoziazione P2P (STUN/TURN)...');
             pc = new PeerConn({ iceServers: iceServers });
+            startStatsPolling();
 
             pc.oniceconnectionstatechange = function () {
                 if (!pc) return;
@@ -274,20 +310,14 @@
                     }
                 }
 
-                // Start muted first so Chrome/Edge never blocks video rendering, then try unmuting
+                // Keep muted initially so browser autoplay policy never pauses video rendering;
+                // clicking anywhere (or audioHint) unmutes cleanly without stopping video.
                 videoEl.muted = true;
-                videoEl.play().then(function () {
-                    videoEl.muted = false;
-                    setTimeout(function () {
-                        if (videoEl.paused) {
-                            videoEl.muted = true;
-                            audioHint.style.display = 'block';
-                            videoEl.play().catch(function () {});
-                        }
-                    }, 150);
-                }).catch(function () {
-                    audioHint.style.display = 'block';
-                });
+                audioHint.style.display = 'block';
+                var playPromise = videoEl.play();
+                if (playPromise && playPromise.catch) {
+                    playPromise.catch(function () {});
+                }
             };
 
             pc.onicecandidate = function (event) {
