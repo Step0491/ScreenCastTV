@@ -32,6 +32,7 @@ class CastWebServer(
         fun onH264ClientReady(client: WebSocket)
         fun onMjpegClientConnected()
         fun onClientDisconnected(remainingH264: Int, remainingMjpeg: Int)
+        fun onVideoCongestionDetected()
     }
 
     private val running = AtomicBoolean(false)
@@ -106,9 +107,18 @@ class CastWebServer(
     fun broadcastH264Segment(segmentBytes: ByteArray, isKeyFrame: Boolean) {
         if (h264Clients.isEmpty()) return
         val framed = framePacket(PACKET_VIDEO, segmentBytes)
+        var congestionDetected = false
         for ((client, synced) in h264Clients) {
             if (!client.isOpen) {
                 h264Clients.remove(client)
+                continue
+            }
+            // Smart GOP Dropper: if TCP send buffer is congested, drop P-frames and resync on next IDR
+            if (client.hasBufferedData() && !isKeyFrame) {
+                if (synced) {
+                    h264Clients[client] = false
+                    congestionDetected = true
+                }
                 continue
             }
             val canSend = synced || isKeyFrame
@@ -121,6 +131,9 @@ class CastWebServer(
             } catch (_: Exception) {
                 h264Clients.remove(client)
             }
+        }
+        if (congestionDetected) {
+            listener.onVideoCongestionDetected()
         }
     }
 

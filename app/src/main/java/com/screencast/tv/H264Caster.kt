@@ -67,6 +67,10 @@ class H264Caster(
                 if (lowLatencyHints) {
                     setInteger(MediaFormat.KEY_PRIORITY, 0) // Realtime priority
                     setInteger(MediaFormat.KEY_OPERATING_RATE, fps)
+                    setInteger(
+                        MediaFormat.KEY_BITRATE_MODE,
+                        MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
+                    )
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
                     }

@@ -279,6 +279,10 @@ class ScreenCastService : Service() {
                         emitStatus("In attesa della TV su http://$displayIp:$httpPort", true)
                     }
                 }
+
+                override fun onVideoCongestionDetected() {
+                    h264Caster?.requestSyncFrame()
+                }
             }
         )
         webServer = server
