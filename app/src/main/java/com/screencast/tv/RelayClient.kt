@@ -10,16 +10,13 @@ class RelayClient(
     private val relayBaseUrl: String,
     private val roomCode: String,
     private val onConnected: () -> Unit,
-    private val onNeedKeyframe: () -> Unit,
-    private val onSwitchMjpegRequested: () -> Unit,
+    private val onPeerReady: () -> Unit,
+    private val onWebRtcAnswer: (String) -> Unit,
+    private val onWebRtcCandidate: (String?, Int, String) -> Unit,
     private val onStatusMessage: (String) -> Unit
 ) {
 
     companion object {
-        private const val PACKET_VIDEO: Byte = 0x01
-        private const val PACKET_AUDIO: Byte = 0x02
-        private const val PACKET_JPEG: Byte = 0x03
-
         fun buildWsUri(baseUrl: String, room: String): URI {
             val cleaned = baseUrl.trim().trimEnd('/')
             val wsBase = when {
@@ -52,9 +49,6 @@ class RelayClient(
     private var client: WebSocketClient? = null
     private val running = AtomicBoolean(false)
 
-    @Volatile
-    private var syncedWithKeyframe = false
-
     fun start() {
         if (!running.compareAndSet(false, true)) return
         connect()
@@ -66,7 +60,6 @@ class RelayClient(
             val uri = buildWsUri(relayBaseUrl, roomCode)
             val ws = object : WebSocketClient(uri) {
                 override fun onOpen(handshakedata: ServerHandshake?) {
-                    syncedWithKeyframe = false
                     onConnected()
                 }
 
@@ -75,12 +68,18 @@ class RelayClient(
                     try {
                         val json = JSONObject(message)
                         when (json.optString("type")) {
-                            "need_keyframe" -> {
-                                syncedWithKeyframe = false
-                                onNeedKeyframe()
+                            "peer_ready" -> onPeerReady()
+                            "answer" -> {
+                                val sdp = json.optString("sdp")
+                                if (sdp.isNotEmpty()) onWebRtcAnswer(sdp)
                             }
-                            "switch_mjpeg" -> {
-                                onSwitchMjpegRequested()
+                            "candidate" -> {
+                                val sdpMid = json.optString("sdpMid", "0")
+                                val sdpMLineIndex = json.optInt("sdpMLineIndex", 0)
+                                val candidate = json.optString("candidate")
+                                if (candidate.isNotEmpty()) {
+                                    onWebRtcCandidate(sdpMid, sdpMLineIndex, candidate)
+                                }
                             }
                         }
                     } catch (_: Exception) {}
@@ -88,7 +87,7 @@ class RelayClient(
 
                 override fun onClose(code: Int, reason: String?, remote: Boolean) {
                     if (running.get()) {
-                        onStatusMessage("Relay disconnesso, riconnessione...")
+                        onStatusMessage("Signaling Relay disconnesso, riconnessione...")
                         Thread {
                             try {
                                 Thread.sleep(2000)
@@ -99,7 +98,7 @@ class RelayClient(
                 }
 
                 override fun onError(ex: Exception?) {
-                    onStatusMessage("Errore Relay: ${ex?.message ?: "connessione"}")
+                    onStatusMessage("Errore Signaling Relay: ${ex?.message ?: "connessione"}")
                 }
             }
             ws.connectionLostTimeout = 15
@@ -110,62 +109,12 @@ class RelayClient(
         }
     }
 
-    fun sendH264Init(codecString: String, initSegment: ByteArray) {
+    fun sendSignalingMessage(json: JSONObject) {
         val ws = client ?: return
         if (!ws.isOpen) return
         try {
-            val meta = JSONObject().apply {
-                put("type", "init")
-                put("codec", "video/mp4; codecs=\"$codecString\"")
-                put("sampleRate", AudioCaster.SAMPLE_RATE)
-                put("channels", AudioCaster.CHANNELS)
-            }
-            ws.send(meta.toString())
-            ws.send(framePacket(PACKET_VIDEO, initSegment))
-            syncedWithKeyframe = false
+            ws.send(json.toString())
         } catch (_: Exception) {}
-    }
-
-    fun sendH264Segment(segmentBytes: ByteArray, isKeyFrame: Boolean) {
-        val ws = client ?: return
-        if (!ws.isOpen) return
-        if (ws.hasBufferedData() && !isKeyFrame) {
-            if (syncedWithKeyframe) {
-                syncedWithKeyframe = false
-                onNeedKeyframe()
-            }
-            return
-        }
-        if (!syncedWithKeyframe && !isKeyFrame) return
-        if (!syncedWithKeyframe && isKeyFrame) {
-            syncedWithKeyframe = true
-        }
-        try {
-            ws.send(framePacket(PACKET_VIDEO, segmentBytes))
-        } catch (_: Exception) {}
-    }
-
-    fun sendAudioChunk(audioBytes: ByteArray) {
-        val ws = client ?: return
-        if (!ws.isOpen || ws.hasBufferedData()) return
-        try {
-            ws.send(framePacket(PACKET_AUDIO, audioBytes))
-        } catch (_: Exception) {}
-    }
-
-    fun sendJpegFrame(jpegBytes: ByteArray) {
-        val ws = client ?: return
-        if (!ws.isOpen || ws.hasBufferedData()) return
-        try {
-            ws.send(framePacket(PACKET_JPEG, jpegBytes))
-        } catch (_: Exception) {}
-    }
-
-    private fun framePacket(type: Byte, payload: ByteArray): ByteArray {
-        val out = ByteArray(payload.size + 1)
-        out[0] = type
-        System.arraycopy(payload, 0, out, 1, payload.size)
-        return out
     }
 
     fun stop() {

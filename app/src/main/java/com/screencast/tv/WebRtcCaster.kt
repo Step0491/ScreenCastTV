@@ -1,0 +1,445 @@
+package com.screencast.tv
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
+import android.media.projection.MediaProjection
+import android.os.Build
+import org.json.JSONObject
+import org.webrtc.AudioSource
+import org.webrtc.AudioTrack
+import org.webrtc.DataChannel
+import org.webrtc.DefaultVideoDecoderFactory
+import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.EglBase
+import org.webrtc.IceCandidate
+import org.webrtc.MediaConstraints
+import org.webrtc.MediaStream
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.RtpParameters
+import org.webrtc.RtpReceiver
+import org.webrtc.RtpSender
+import org.webrtc.ScreenCapturerAndroid
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoSource
+import org.webrtc.VideoTrack
+import org.webrtc.audio.JavaAudioDeviceModule
+import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
+
+class WebRtcCaster(
+    private val context: Context,
+    private val resultData: Intent,
+    private var width: Int,
+    private var height: Int,
+    private val fps: Int,
+    private val bitrateBps: Int,
+    private val isGamesMode: Boolean,
+    private val sendSignaling: (JSONObject) -> Unit,
+    private val onStateChanged: (String) -> Unit,
+    private val onProjectionStopped: () -> Unit
+) {
+
+    private var eglBase: EglBase? = null
+    private var factory: PeerConnectionFactory? = null
+    private var videoCapturer: ScreenCapturerAndroid? = null
+    private var surfaceTextureHelper: SurfaceTextureHelper? = null
+    private var videoSource: VideoSource? = null
+    private var videoTrack: VideoTrack? = null
+    private var audioSource: AudioSource? = null
+    private var audioTrack: AudioTrack? = null
+    private var peerConnection: PeerConnection? = null
+    private var videoSender: RtpSender? = null
+
+    private var internalAudioRecord: AudioRecord? = null
+    private var audioThread: Thread? = null
+    private val audioRunning = AtomicBoolean(false)
+    private val audioRing = ByteArray(48_000 * 2 * 2) // 1s stereo ring buffer
+    private var ringWritePos = 0
+    private var ringReadPos = 0
+    private var ringAvailable = 0
+    private val ringLock = Any()
+
+    private val iceServers = listOf(
+        PeerConnection.IceServer.builder("stun:stun.relay.metered.ca:80").createIceServer(),
+        PeerConnection.IceServer.builder("turn:standard.relay.metered.ca:80")
+            .setUsername("b561af680d91df9324a5c679")
+            .setPassword("A+kBgNLZwU9c2zgb")
+            .createIceServer(),
+        PeerConnection.IceServer.builder("turn:standard.relay.metered.ca:80?transport=tcp")
+            .setUsername("b561af680d91df9324a5c679")
+            .setPassword("A+kBgNLZwU9c2zgb")
+            .createIceServer(),
+        PeerConnection.IceServer.builder("turn:standard.relay.metered.ca:443")
+            .setUsername("b561af680d91df9324a5c679")
+            .setPassword("A+kBgNLZwU9c2zgb")
+            .createIceServer(),
+        PeerConnection.IceServer.builder("turns:standard.relay.metered.ca:443?transport=tcp")
+            .setUsername("b561af680d91df9324a5c679")
+            .setPassword("A+kBgNLZwU9c2zgb")
+            .createIceServer()
+    )
+
+    fun start(enableInternalAudio: Boolean) {
+        PeerConnectionFactory.initialize(
+            PeerConnectionFactory.InitializationOptions.builder(context)
+                .setEnableInternalTracer(false)
+                .createInitializationOptions()
+        )
+
+        val egl = EglBase.create()
+        eglBase = egl
+
+        val adm = JavaAudioDeviceModule.builder(context)
+            .setSampleRate(48_000)
+            .setUseStereoInput(true)
+            .setUseLowLatency(true)
+            .setUseHardwareAcousticEchoCanceler(false)
+            .setUseHardwareNoiseSuppressor(false)
+            .setAudioRecordDataCallback { _, _, _, audioBuffer ->
+                fillWithInternalAudio(audioBuffer)
+            }
+            .createAudioDeviceModule()
+
+        val encoderFactory = DefaultVideoEncoderFactory(egl.eglBaseContext, true, true)
+        val decoderFactory = DefaultVideoDecoderFactory(egl.eglBaseContext)
+
+        val pcf = PeerConnectionFactory.builder()
+            .setAudioDeviceModule(adm)
+            .setVideoEncoderFactory(encoderFactory)
+            .setVideoDecoderFactory(decoderFactory)
+            .createPeerConnectionFactory()
+        factory = pcf
+        adm.release()
+
+        val capturer = ScreenCapturerAndroid(
+            resultData,
+            object : MediaProjection.Callback() {
+                override fun onStop() {
+                    onStateChanged("Cattura schermo interrotta dal sistema")
+                    onProjectionStopped()
+                }
+            }
+        )
+        videoCapturer = capturer
+
+        val sth = SurfaceTextureHelper.create("WebRtcScreenThread", egl.eglBaseContext)
+        surfaceTextureHelper = sth
+
+        val vSource = pcf.createVideoSource(capturer.isScreencast)
+        videoSource = vSource
+
+        capturer.initialize(sth, context, vSource.capturerObserver)
+        capturer.startCapture(width, height, fps)
+
+        if (enableInternalAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            capturer.mediaProjection?.let { proj ->
+                startInternalAudioCapture(proj)
+            }
+        }
+
+        val vTrack = pcf.createVideoTrack("SCREEN_VIDEO", vSource).apply { setEnabled(true) }
+        videoTrack = vTrack
+
+        val aConstraints = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "false"))
+            mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "false"))
+            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "false"))
+            mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "false"))
+        }
+        val aSource = pcf.createAudioSource(aConstraints)
+        audioSource = aSource
+        audioTrack = pcf.createAudioTrack("SCREEN_AUDIO", aSource).apply { setEnabled(true) }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startInternalAudioCapture(projection: MediaProjection) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        if (!audioRunning.compareAndSet(false, true)) return
+
+        try {
+            val config = AudioPlaybackCaptureConfiguration.Builder(projection)
+                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                .build()
+
+            val format = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(48_000)
+                .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+                .build()
+
+            val minBuf = AudioRecord.getMinBufferSize(
+                48_000,
+                AudioFormat.CHANNEL_IN_STEREO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            val record = AudioRecord.Builder()
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(maxOf(minBuf * 2, 16_384))
+                .setAudioPlaybackCaptureConfig(config)
+                .build()
+
+            if (record.state != AudioRecord.STATE_INITIALIZED) {
+                record.release()
+                audioRunning.set(false)
+                return
+            }
+
+            internalAudioRecord = record
+            record.startRecording()
+
+            audioThread = Thread({
+                val tmp = ByteArray(3840)
+                while (audioRunning.get()) {
+                    val read = record.read(tmp, 0, tmp.size, AudioRecord.READ_BLOCKING)
+                    if (read > 0) {
+                        synchronized(ringLock) {
+                            for (i in 0 until read) {
+                                audioRing[ringWritePos] = tmp[i]
+                                ringWritePos = (ringWritePos + 1) % audioRing.size
+                                if (ringAvailable < audioRing.size) {
+                                    ringAvailable++
+                                } else {
+                                    ringReadPos = (ringReadPos + 1) % audioRing.size
+                                }
+                            }
+                        }
+                    } else if (read < 0) {
+                        break
+                    }
+                }
+            }, "WebRtcInternalAudio").apply {
+                priority = Thread.MAX_PRIORITY
+                start()
+            }
+        } catch (_: Exception) {
+            audioRunning.set(false)
+        }
+    }
+
+    private fun fillWithInternalAudio(target: ByteBuffer) {
+        val needed = target.remaining()
+        target.rewind()
+        if (!audioRunning.get()) {
+            // Silence when internal audio capture isn't active (never leak mic)
+            for (i in 0 until needed) target.put(0)
+            target.rewind()
+            return
+        }
+        synchronized(ringLock) {
+            if (ringAvailable >= needed) {
+                for (i in 0 until needed) {
+                    target.put(audioRing[ringReadPos])
+                    ringReadPos = (ringReadPos + 1) % audioRing.size
+                }
+                ringAvailable -= needed
+            } else {
+                for (i in 0 until needed) target.put(0)
+            }
+        }
+        target.rewind()
+    }
+
+    @Synchronized
+    fun createOfferForPeer() {
+        val pcf = factory ?: return
+        val vTrack = videoTrack ?: return
+        val aTrack = audioTrack ?: return
+
+        try {
+            peerConnection?.close()
+            peerConnection?.dispose()
+        } catch (_: Exception) {}
+        peerConnection = null
+
+        val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+        }
+
+        val pc = pcf.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
+            override fun onSignalingChange(newState: PeerConnection.SignalingState?) {}
+
+            override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
+                when (newState) {
+                    PeerConnection.IceConnectionState.CONNECTED,
+                    PeerConnection.IceConnectionState.COMPLETED ->
+                        onStateChanged("Connesso WebRTC UDP/STUN/TURN (${width}x${height})")
+                    PeerConnection.IceConnectionState.DISCONNECTED ->
+                        onStateChanged("Ricevitore disconnesso, in attesa...")
+                    PeerConnection.IceConnectionState.FAILED ->
+                        onStateChanged("Connessione ICE fallita")
+                    else -> {}
+                }
+            }
+
+            override fun onIceConnectionReceivingChange(receiving: Boolean) {}
+            override fun onIceGatheringChange(newState: PeerConnection.IceGatheringState?) {}
+
+            override fun onIceCandidate(candidate: IceCandidate?) {
+                if (candidate == null) return
+                val json = JSONObject().apply {
+                    put("type", "candidate")
+                    put("sdpMid", candidate.sdpMid)
+                    put("sdpMLineIndex", candidate.sdpMLineIndex)
+                    put("candidate", candidate.sdp)
+                }
+                sendSignaling(json)
+            }
+
+            override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}
+            override fun onAddStream(stream: MediaStream?) {}
+            override fun onRemoveStream(stream: MediaStream?) {}
+            override fun onDataChannel(dataChannel: DataChannel?) {}
+            override fun onRenegotiationNeeded() {}
+            override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {}
+        }) ?: return
+
+        peerConnection = pc
+        videoSender = pc.addTrack(vTrack, listOf("SCREEN_STREAM"))
+        pc.addTrack(aTrack, listOf("SCREEN_STREAM"))
+        configureBitrate()
+
+        val constraints = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "false"))
+            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
+        }
+
+        pc.createOffer(object : SdpObserver {
+            override fun onCreateSuccess(desc: SessionDescription?) {
+                if (desc == null) return
+                pc.setLocalDescription(object : SdpObserver {
+                    override fun onCreateSuccess(p0: SessionDescription?) {}
+                    override fun onSetSuccess() {
+                        val json = JSONObject().apply {
+                            put("type", "offer")
+                            put("sdp", desc.description)
+                        }
+                        sendSignaling(json)
+                    }
+                    override fun onCreateFailure(err: String?) {}
+                    override fun onSetFailure(err: String?) {}
+                }, desc)
+            }
+
+            override fun onSetSuccess() {}
+            override fun onCreateFailure(error: String?) {}
+            override fun onSetFailure(error: String?) {}
+        }, constraints)
+    }
+
+    private fun configureBitrate() {
+        val sender = videoSender ?: return
+        val params = sender.parameters
+        params.degradationPreference = if (isGamesMode) {
+            RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+        } else {
+            RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+        }
+        for (encoding in params.encodings) {
+            encoding.maxBitrateBps = bitrateBps
+            encoding.minBitrateBps = bitrateBps / 4
+            encoding.maxFramerate = fps
+        }
+        sender.parameters = params
+    }
+
+    fun setRemoteAnswer(sdp: String) {
+        val pc = peerConnection ?: return
+        val desc = SessionDescription(SessionDescription.Type.ANSWER, sdp)
+        pc.setRemoteDescription(object : SdpObserver {
+            override fun onCreateSuccess(p0: SessionDescription?) {}
+            override fun onSetSuccess() {
+                configureBitrate()
+            }
+            override fun onCreateFailure(err: String?) {}
+            override fun onSetFailure(err: String?) {}
+        }, desc)
+    }
+
+    fun addRemoteCandidate(sdpMid: String?, sdpMLineIndex: Int, candidate: String) {
+        val pc = peerConnection ?: return
+        pc.addIceCandidate(IceCandidate(sdpMid ?: "0", sdpMLineIndex, candidate))
+    }
+
+    fun changeOrientation(newWidth: Int, newHeight: Int) {
+        width = newWidth
+        height = newHeight
+        try {
+            videoCapturer?.changeCaptureFormat(newWidth, newHeight, fps)
+        } catch (_: Exception) {}
+    }
+
+    fun stop() {
+        audioRunning.set(false)
+        try {
+            internalAudioRecord?.stop()
+        } catch (_: Exception) {}
+        try {
+            audioThread?.join(300)
+        } catch (_: Exception) {}
+        audioThread = null
+        try {
+            internalAudioRecord?.release()
+        } catch (_: Exception) {}
+        internalAudioRecord = null
+
+        try {
+            videoCapturer?.stopCapture()
+        } catch (_: Exception) {}
+        try {
+            videoCapturer?.dispose()
+        } catch (_: Exception) {}
+        videoCapturer = null
+
+        try {
+            surfaceTextureHelper?.dispose()
+        } catch (_: Exception) {}
+        surfaceTextureHelper = null
+
+        try {
+            videoTrack?.dispose()
+        } catch (_: Exception) {}
+        videoTrack = null
+
+        try {
+            videoSource?.dispose()
+        } catch (_: Exception) {}
+        videoSource = null
+
+        try {
+            audioTrack?.dispose()
+        } catch (_: Exception) {}
+        audioTrack = null
+
+        try {
+            audioSource?.dispose()
+        } catch (_: Exception) {}
+        audioSource = null
+
+        try {
+            peerConnection?.close()
+            peerConnection?.dispose()
+        } catch (_: Exception) {}
+        peerConnection = null
+
+        try {
+            factory?.dispose()
+        } catch (_: Exception) {}
+        factory = null
+
+        try {
+            eglBase?.release()
+        } catch (_: Exception) {}
+        eglBase = null
+    }
+}

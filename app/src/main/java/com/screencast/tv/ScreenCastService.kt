@@ -11,9 +11,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
-import android.hardware.display.VirtualDisplay
-import android.media.projection.MediaProjection
-import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -22,7 +19,7 @@ import android.view.Display
 import android.view.Surface
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import org.java_websocket.WebSocket
+import org.json.JSONObject
 
 class ScreenCastService : Service() {
 
@@ -38,10 +35,9 @@ class ScreenCastService : Service() {
         const val EXTRA_DENSITY = "density"
         const val EXTRA_FPS = "fps"
         const val EXTRA_BITRATE = "bitrate"
-        const val EXTRA_MODE = "mode" // "auto", "h264", "mjpeg"
+        const val EXTRA_MODE = "mode"
         const val EXTRA_HTTP_PORT = "http_port"
         const val EXTRA_DISPLAY_IP = "display_ip"
-        const val EXTRA_UDP_TARGET = "udp_target" // optional "ip:port" for UDP direct
         const val EXTRA_RELAY_URL = "relay_url"
         const val EXTRA_ROOM_CODE = "room_code"
         const val EXTRA_STATUS_TEXT = "status_text"
@@ -52,31 +48,22 @@ class ScreenCastService : Service() {
     }
 
     private var webServer: CastWebServer? = null
-    private var mediaProjection: MediaProjection? = null
-    private var virtualDisplay: VirtualDisplay? = null
-    private var h264Caster: H264Caster? = null
-    private var mjpegCaster: MjpegCaster? = null
-    private var audioCaster: AudioCaster? = null
-    private var udpStreamer: UdpStreamer? = null
     private var relayClient: RelayClient? = null
+    private var webRtcCaster: WebRtcCaster? = null
     private var displayManager: DisplayManager? = null
 
-    private var shortSide: Int = 1080
-    private var longSide: Int = 1920
-    private var currentWidth: Int = 1080
-    private var currentHeight: Int = 1920
+    private var shortSide: Int = 720
+    private var longSide: Int = 1280
+    private var currentWidth: Int = 720
+    private var currentHeight: Int = 1280
     private var lastIsLandscape: Boolean = false
 
-    private var densityDpi: Int = 320
     private var targetFps: Int = 60
-    private var targetBitrate: Int = 5_500_000
-    private var preferredMode: String = "auto"
+    private var targetBitrate: Int = 4_000_000
     private var httpPort: Int = 8080
     private var displayIp: String = "192.168.43.1"
-    private var udpTarget: String = ""
     private var relayUrl: String = ""
     private var roomCode: String = ""
-    private var activeEngine: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -87,7 +74,10 @@ class ScreenCastService : Service() {
             val isLandscape = isDeviceLandscape()
             if (isLandscape != lastIsLandscape) {
                 lastIsLandscape = isLandscape
-                applyOrientationChange(isLandscape)
+                updateDimensionsForOrientation(isLandscape)
+                webRtcCaster?.changeOrientation(currentWidth, currentHeight)
+                val orientLabel = if (isLandscape) "Orizzontale" else "Verticale"
+                emitStatus("Orientamento $orientLabel (${currentWidth}x${currentHeight})", true)
             }
         }
     }
@@ -107,30 +97,27 @@ class ScreenCastService : Service() {
                 displayIp = intent.getStringExtra(EXTRA_DISPLAY_IP)
                     ?.takeIf { it.isNotBlank() }
                     ?: NetworkUtils.getLocalIpAddress()
-                udpTarget = intent.getStringExtra(EXTRA_UDP_TARGET)?.trim().orEmpty()
                 relayUrl = intent.getStringExtra(EXTRA_RELAY_URL)?.trim().orEmpty()
                 roomCode = intent.getStringExtra(EXTRA_ROOM_CODE)?.trim().orEmpty()
-                startForegroundNotification()
-                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
-                @Suppress("DEPRECATION")
-                val resultData: Intent? = intent.getParcelableExtra(EXTRA_RESULT_DATA)
-                val reqW = intent.getIntExtra(EXTRA_WIDTH, 1080)
-                val reqH = intent.getIntExtra(EXTRA_HEIGHT, 1920)
+
+                val reqW = intent.getIntExtra(EXTRA_WIDTH, 720)
+                val reqH = intent.getIntExtra(EXTRA_HEIGHT, 1280)
                 shortSide = minOf(reqW, reqH)
                 longSide = maxOf(reqW, reqH)
-
-                densityDpi = intent.getIntExtra(EXTRA_DENSITY, 320)
                 targetFps = intent.getIntExtra(EXTRA_FPS, 60)
-                targetBitrate = intent.getIntExtra(EXTRA_BITRATE, 10_000_000)
-                preferredMode = intent.getStringExtra(EXTRA_MODE) ?: "auto"
+                targetBitrate = intent.getIntExtra(EXTRA_BITRATE, 4_000_000)
 
+                @Suppress("DEPRECATION")
+                val resultData: Intent? = intent.getParcelableExtra(EXTRA_RESULT_DATA)
+
+                startForegroundNotification()
                 if (resultData == null) {
                     emitStatus("Errore permessi cattura schermo", false)
                     stopSelf()
                     return START_NOT_STICKY
                 }
 
-                startProjectionAndServer(resultCode, resultData)
+                startWebRtcAndSignaling(resultData)
             }
         }
         return START_NOT_STICKY
@@ -152,34 +139,12 @@ class ScreenCastService : Service() {
         }
     }
 
-    @Synchronized
-    private fun applyOrientationChange(isLandscape: Boolean) {
-        val vd = virtualDisplay ?: return
-        val engine = activeEngine ?: return
-
-        updateDimensionsForOrientation(isLandscape)
-        val oldH264 = h264Caster
-        val oldMjpeg = mjpegCaster
-        val newSurface = createEngineSurface(engine) ?: return
-        try {
-            vd.resize(currentWidth, currentHeight, densityDpi)
-            vd.surface = newSurface
-        } catch (_: Exception) {
-            return
-        }
-        if (oldH264 !== h264Caster) oldH264?.stop()
-        if (oldMjpeg !== mjpegCaster) oldMjpeg?.stop()
-
-        val orientLabel = if (isLandscape) "Orizzontale" else "Verticale"
-        emitStatus("Orientamento $orientLabel (${currentWidth}x${currentHeight})", true)
-    }
-
     private fun startForegroundNotification() {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Trasmissione Schermo TV",
+                "Trasmissione Schermo WebRTC",
                 NotificationManager.IMPORTANCE_LOW
             )
             manager.createNotificationChannel(channel)
@@ -199,9 +164,15 @@ class ScreenCastService : Service() {
             PendingIntent.FLAG_IMMUTABLE
         )
 
+        val contentText = if (relayUrl.isNotEmpty() && roomCode.isNotEmpty()) {
+            "Online: ${RelayClient.buildViewerUrl(relayUrl, roomCode)}"
+        } else {
+            "Apri http://$displayIp:$httpPort sul ricevitore"
+        }
+
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("ScreenCast TV attivo")
-            .setContentText("Apri http://$displayIp:$httpPort sulla TV")
+            .setContentTitle("ScreenCast WebRTC attivo")
+            .setContentText(contentText)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentIntent(openAppIntent)
             .addAction(android.R.drawable.ic_media_pause, "Ferma", stopIntent)
@@ -219,7 +190,7 @@ class ScreenCastService : Service() {
         }
     }
 
-    private fun startProjectionAndServer(resultCode: Int, resultData: Intent) {
+    private fun startWebRtcAndSignaling(resultData: Intent) {
         stopCasting()
 
         val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
@@ -228,182 +199,79 @@ class ScreenCastService : Service() {
         updateDimensionsForOrientation(lastIsLandscape)
         dm.registerDisplayListener(displayListener, mainHandler)
 
-        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val projection = mpm.getMediaProjection(resultCode, resultData)
-        mediaProjection = projection
+        val sendSignaling: (JSONObject) -> Unit = { json ->
+            webServer?.sendSignalingMessage(json)
+            relayClient?.sendSignalingMessage(json)
+        }
 
-        projection.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() {
-                emitStatus("Cattura schermo interrotta dal sistema", false)
+        val caster = WebRtcCaster(
+            context = applicationContext,
+            resultData = resultData,
+            width = currentWidth,
+            height = currentHeight,
+            fps = targetFps,
+            bitrateBps = targetBitrate,
+            isGamesMode = targetFps >= 50,
+            sendSignaling = sendSignaling,
+            onStateChanged = { msg -> emitStatus(msg, true) },
+            onProjectionStopped = {
                 stopCasting()
                 stopSelf()
             }
-        }, mainHandler)
-
-        val initialEngine = if (preferredMode == "mjpeg") "mjpeg" else "h264"
-        val initialSurface = createEngineSurface(initialEngine)
-        if (initialSurface == null) {
-            emitStatus("Impossibile avviare il codificatore video", false)
-            stopCasting()
-            stopSelf()
-            return
-        }
-
-        virtualDisplay = projection.createVirtualDisplay(
-            "ScreenCastTVDisplay",
-            currentWidth,
-            currentHeight,
-            densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            initialSurface,
-            null,
-            mainHandler
         )
+        webRtcCaster = caster
+
+        val hasAudioPerm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        caster.start(enableInternalAudio = hasAudioPerm)
 
         val server = CastWebServer(
             context = applicationContext,
             httpPort = httpPort,
             wsPort = httpPort + 1,
             listener = object : CastWebServer.Listener {
-                override fun onH264ClientReady(client: WebSocket) {
-                    if (preferredMode == "mjpeg") {
-                        client.send("""{"type":"force_mjpeg"}""")
-                        return
-                    }
-                    switchEngine("h264")
-                    val caster = h264Caster
-                    val initSeg = caster?.currentInitSegment
-                    if (caster != null && initSeg != null) {
-                        webServer?.sendH264InitToClient(client, caster.currentCodecString, initSeg)
-                    }
-                    caster?.requestSyncFrame()
-                    emitStatus("TV connessa in H.264 FHD (${currentWidth}x${currentHeight})", true)
+                override fun onPeerReady() {
+                    webRtcCaster?.createOfferForPeer()
                 }
 
-                override fun onMjpegClientConnected() {
-                    switchEngine("mjpeg")
-                    emitStatus("TV connessa in MJPEG (${currentWidth}x${currentHeight})", true)
+                override fun onWebRtcAnswer(sdp: String) {
+                    webRtcCaster?.setRemoteAnswer(sdp)
                 }
 
-                override fun onClientDisconnected(remainingH264: Int, remainingMjpeg: Int) {
-                    if (remainingH264 == 0 && remainingMjpeg == 0) {
-                        emitStatus("In attesa della TV su http://$displayIp:$httpPort", true)
-                    }
+                override fun onWebRtcCandidate(sdpMid: String?, sdpMLineIndex: Int, candidate: String) {
+                    webRtcCaster?.addRemoteCandidate(sdpMid, sdpMLineIndex, candidate)
                 }
 
-                override fun onVideoCongestionDetected() {
-                    h264Caster?.requestSyncFrame()
+                override fun onPeerDisconnected() {
+                    emitStatus("In attesa di connessione su http://$displayIp:$httpPort", true)
                 }
             }
         )
         webServer = server
         server.start()
 
-        if (udpTarget.isNotEmpty()) {
-            val parts = udpTarget.split(":")
-            val host = parts.getOrNull(0)?.trim().orEmpty()
-            val port = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: 5000
-            if (host.isNotEmpty() && port in 1024..65535) {
-                udpStreamer = UdpStreamer(host, port).apply { start() }
-            }
-        }
-
         if (relayUrl.isNotEmpty() && roomCode.isNotEmpty()) {
             relayClient = RelayClient(
                 relayBaseUrl = relayUrl,
                 roomCode = roomCode,
                 onConnected = {
-                    val caster = h264Caster
-                    val initSeg = caster?.currentInitSegment
-                    if (caster != null && initSeg != null) {
-                        relayClient?.sendH264Init(caster.currentCodecString, initSeg)
-                    }
-                    caster?.requestSyncFrame()
                     val viewerUrl = RelayClient.buildViewerUrl(relayUrl, roomCode)
-                    emitStatus("Online attivo: $viewerUrl", true)
+                    emitStatus("Signaling Online pronto: $viewerUrl", true)
                 },
-                onNeedKeyframe = {
-                    h264Caster?.requestSyncFrame()
+                onPeerReady = {
+                    webRtcCaster?.createOfferForPeer()
                 },
-                onSwitchMjpegRequested = {
-                    switchEngine("mjpeg")
+                onWebRtcAnswer = { sdp ->
+                    webRtcCaster?.setRemoteAnswer(sdp)
                 },
-                onStatusMessage = { msg ->
-                    emitStatus(msg, true)
-                }
+                onWebRtcCandidate = { sdpMid, sdpMLineIndex, candidate ->
+                    webRtcCaster?.addRemoteCandidate(sdpMid, sdpMLineIndex, candidate)
+                },
+                onStatusMessage = { msg -> emitStatus(msg, true) }
             ).apply { start() }
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            audioCaster = AudioCaster(projection) { audioBytes ->
-                webServer?.broadcastAudioPcm(audioBytes)
-                relayClient?.sendAudioChunk(audioBytes)
-            }.also { it.start() }
-        }
-
-        emitStatus("Server attivo (Video+Audio). Apri http://$displayIp:$httpPort sulla TV", true)
-    }
-
-    @Synchronized
-    private fun switchEngine(engine: String) {
-        if (activeEngine == engine) return
-        val oldH264 = h264Caster
-        val oldMjpeg = mjpegCaster
-        val newSurface = createEngineSurface(engine) ?: return
-        try {
-            virtualDisplay?.surface = newSurface
-        } catch (_: Exception) {}
-        if (oldH264 !== h264Caster) oldH264?.stop()
-        if (oldMjpeg !== mjpegCaster) oldMjpeg?.stop()
-    }
-
-    private fun createEngineSurface(engine: String): Surface? {
-        return if (engine == "mjpeg") {
-            val mjpeg = MjpegCaster(
-                width = currentWidth,
-                height = currentHeight,
-                onFrame = { jpegBytes ->
-                    webServer?.pushMjpegFrame(jpegBytes)
-                    relayClient?.sendJpegFrame(jpegBytes)
-                }
-            )
-            val surface = mjpeg.start()
-            mjpegCaster = mjpeg
-            h264Caster = null
-            activeEngine = "mjpeg"
-            surface
         } else {
-            val h264 = H264Caster(
-                width = currentWidth,
-                height = currentHeight,
-                fps = targetFps,
-                bitrateBps = targetBitrate,
-                onInitSegment = { codec, initBytes ->
-                    webServer?.broadcastH264Init(codec, initBytes)
-                    relayClient?.sendH264Init(codec, initBytes)
-                },
-                onMediaSegment = { segmentBytes, isKey ->
-                    webServer?.broadcastH264Segment(segmentBytes, isKey)
-                    relayClient?.sendH264Segment(segmentBytes, isKey)
-                },
-                onRawAnnexB = { rawBytes ->
-                    udpStreamer?.sendRawAnnexB(rawBytes)
-                },
-                onError = { msg ->
-                    emitStatus(msg, true)
-                    switchEngine("mjpeg")
-                }
-            )
-            val surface = h264.start()
-            if (surface != null) {
-                h264Caster = h264
-                mjpegCaster = null
-                activeEngine = "h264"
-            }
-            surface
+            emitStatus("WebRTC pronto. Apri http://$displayIp:$httpPort sul ricevitore", true)
         }
     }
 
@@ -417,32 +285,11 @@ class ScreenCastService : Service() {
         webServer?.stop()
         webServer = null
 
-        audioCaster?.stop()
-        audioCaster = null
-
-        udpStreamer?.stop()
-        udpStreamer = null
-
         relayClient?.stop()
         relayClient = null
 
-        h264Caster?.stop()
-        h264Caster = null
-
-        mjpegCaster?.stop()
-        mjpegCaster = null
-
-        activeEngine = null
-
-        try {
-            virtualDisplay?.release()
-        } catch (_: Exception) {}
-        virtualDisplay = null
-
-        try {
-            mediaProjection?.stop()
-        } catch (_: Exception) {}
-        mediaProjection = null
+        webRtcCaster?.stop()
+        webRtcCaster = null
 
         emitStatus("Trasmissione fermata", false)
     }

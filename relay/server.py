@@ -2,7 +2,8 @@ import os
 import json
 from aiohttp import web, WSMsgType
 
-# Room registry: room_id -> { "host": ws, "viewers": set(ws), "init_meta": str, "init_bin": bytes, "last_jpeg": bytes }
+# Pure WebRTC Signaling Server (zero media traffic passes through Render)
+# room_id -> { "host": ws, "viewers": set(ws) }
 ROOMS = {}
 
 HTML_PATH = os.path.join(os.path.dirname(__file__), "..", "app", "src", "main", "assets", "index.html")
@@ -11,13 +12,7 @@ HTML_PATH = os.path.join(os.path.dirname(__file__), "..", "app", "src", "main", 
 def get_room(room_id: str) -> dict:
     room = ROOMS.get(room_id)
     if room is None:
-        room = {
-            "host": None,
-            "viewers": set(),
-            "init_meta": None,
-            "init_bin": None,
-            "last_jpeg": None,
-        }
+        room = {"host": None, "viewers": set()}
         ROOMS[room_id] = room
     return room
 
@@ -29,16 +24,8 @@ async def index_handler(request: web.Request) -> web.Response:
     return web.Response(text="Receiver HTML not found", status=404)
 
 
-async def frame_handler(request: web.Request) -> web.Response:
-    room_id = request.query.get("room", "").strip()
-    room = ROOMS.get(room_id)
-    if not room or not room.get("last_jpeg"):
-        return web.Response(status=204)
-    return web.Response(
-        body=room["last_jpeg"],
-        content_type="image/jpeg",
-        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
-    )
+async def health_handler(request: web.Request) -> web.Response:
+    return web.Response(text="OK", content_type="text/plain")
 
 
 async def ws_handler(request: web.Request) -> web.WebSocketResponse:
@@ -47,63 +34,39 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
     if not room_id:
         return web.Response(text="Missing room parameter", status=400)
 
-    ws = web.WebSocketResponse(max_msg_size=8 * 1024 * 1024)
+    ws = web.WebSocketResponse(heartbeat=25.0)
     await ws.prepare(request)
     room = get_room(room_id)
 
     if role == "host":
         room["host"] = ws
+        # If viewers are already waiting in the room, notify host immediately
+        if room["viewers"]:
+            try:
+                await ws.send_str(json.dumps({"type": "peer_ready"}))
+            except Exception:
+                pass
         try:
             async for msg in ws:
                 if msg.type == WSMsgType.TEXT:
-                    try:
-                        data = json.loads(msg.data)
-                        if data.get("type") == "init":
-                            room["init_meta"] = msg.data
-                            room["init_bin"] = None
-                    except Exception:
-                        pass
                     for viewer in list(room["viewers"]):
                         try:
                             await viewer.send_str(msg.data)
                         except Exception:
                             room["viewers"].discard(viewer)
-                elif msg.type == WSMsgType.BINARY:
-                    payload = msg.data
-                    if not payload:
-                        continue
-                    pkt_type = payload[0]
-                    if pkt_type == 0x03:
-                        # Legacy JPEG frame cached for /frame.jpg?room=XXXX
-                        room["last_jpeg"] = payload[1:]
-                        continue
-                    if pkt_type == 0x01 and room["init_meta"] and room["init_bin"] is None:
-                        room["init_bin"] = payload
-                    for viewer in list(room["viewers"]):
-                        try:
-                            await viewer.send_bytes(payload)
-                        except Exception:
-                            room["viewers"].discard(viewer)
         finally:
             if room.get("host") is ws:
                 room["host"] = None
-                room["init_meta"] = None
-                room["init_bin"] = None
-                room["last_jpeg"] = None
             if not room["viewers"] and room["host"] is None:
                 ROOMS.pop(room_id, None)
     else:
         room["viewers"].add(ws)
+        if room.get("host"):
+            try:
+                await room["host"].send_str(json.dumps({"type": "peer_ready"}))
+            except Exception:
+                pass
         try:
-            if room.get("init_meta"):
-                await ws.send_str(room["init_meta"])
-            if room.get("init_bin"):
-                await ws.send_bytes(room["init_bin"])
-            if room.get("host"):
-                try:
-                    await room["host"].send_str(json.dumps({"type": "need_keyframe"}))
-                except Exception:
-                    pass
             async for msg in ws:
                 if msg.type == WSMsgType.TEXT and room.get("host"):
                     try:
@@ -112,7 +75,7 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
                         pass
         finally:
             room["viewers"].discard(ws)
-            if not room["viewers"] and room.get("host") is None:
+            if not room["viewers"] and room["host"] is None:
                 ROOMS.pop(room_id, None)
 
     return ws
@@ -121,7 +84,7 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
 def create_app() -> web.Application:
     app = web.Application()
     app.router.add_get("/", index_handler)
-    app.router.add_get("/frame.jpg", frame_handler)
+    app.router.add_get("/health", health_handler)
     app.router.add_get("/ws", ws_handler)
     return app
 

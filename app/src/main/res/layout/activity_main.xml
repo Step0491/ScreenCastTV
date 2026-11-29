@@ -180,7 +180,7 @@
                     android:layout_height="wrap_content"
                     android:checked="true"
                     android:paddingVertical="6dp"
-                    android:text="Giochi (60 FPS · Latenza Minima · Audio ADPCM)"
+                    android:text="Giochi (60 FPS · WebRTC UDP · Audio Interno)"
                     android:textColor="#F1F5F9"
                     android:textSize="15sp" />
 
@@ -198,7 +198,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="Il protocollo video (H.264 Hardware o TV Legacy) viene selezionato automaticamente in base al dispositivo connesso."
+                android:text="Trasmissione P2P WebRTC (UDP + STUN + TURN fallback) con audio stereo sincronizzato."
                 android:textColor="#64748B"
                 android:textSize="12sp" />
         </LinearLayout>

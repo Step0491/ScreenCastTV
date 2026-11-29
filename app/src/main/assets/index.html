@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>ScreenCast TV</title>
+    <title>ScreenCast WebRTC</title>
     <style>
         * {
             box-sizing: border-box;
@@ -17,190 +17,62 @@
             overflow: hidden;
             font-family: sans-serif;
         }
-        #stage {
+        #remoteVideo {
             position: fixed;
             top: 0;
             left: 0;
-            right: 0;
-            bottom: 0;
-            width: 100%;
-            height: 100%;
-            background: #000000;
-        }
-        #remoteVideo {
-            position: absolute;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
+            width: 100vw;
+            height: 100vh;
             object-fit: contain;
-            display: none;
-            background: #000000;
-        }
-        #mjpegView {
-            position: absolute;
-            top: 0;
-            left: 0;
-            right: 0;
-            bottom: 0;
-            margin: auto;
-            max-width: 100%;
-            max-height: 100%;
-            width: auto;
-            height: auto;
-            display: none;
             background: #000000;
         }
     </style>
 </head>
 <body>
-<div id="stage">
-    <video id="remoteVideo" autoplay playsinline muted></video>
-    <img id="mjpegView" alt="" />
-</div>
+<video id="remoteVideo" autoplay playsinline></video>
 
 <script>
     (function () {
         var videoEl = document.getElementById('remoteVideo');
-        var mjpegEl = document.getElementById('mjpegView');
 
-        var ws = null;
-        var mediaSource = null;
-        var sourceBuffer = null;
-        var segmentQueue = [];
-        var mode = 'init';
-        var receivedFirstFrame = false;
-        var fallbackTimer = null;
-        var pollingActive = false;
-
-        var audioCtx = null;
-        var audioSampleRate = 48000;
-        var audioChannels = 2;
-        var nextAudioTime = 0;
-
-        var ua = (navigator.userAgent || '').toLowerCase();
-        var isLegacyTvBrowser = ua.indexOf('vewd') !== -1 ||
-            ua.indexOf('opera') !== -1 ||
-            ua.indexOf('vestel') !== -1 ||
-            ua.indexOf('mb211') !== -1;
-
-        function ensureAudioContext() {
-            var AudioCtx = window.AudioContext || window.webkitAudioContext;
-            if (!AudioCtx) return null;
-            if (!audioCtx) {
-                try {
-                    audioCtx = new AudioCtx({ sampleRate: audioSampleRate, latencyHint: 'interactive' });
-                } catch (e) {
-                    try { audioCtx = new AudioCtx(); } catch (e2) { return null; }
-                }
-                nextAudioTime = 0;
+        var iceServers = [
+            { urls: "stun:stun.relay.metered.ca:80" },
+            {
+                urls: "turn:standard.relay.metered.ca:80",
+                username: "b561af680d91df9324a5c679",
+                credential: "A+kBgNLZwU9c2zgb"
+            },
+            {
+                urls: "turn:standard.relay.metered.ca:80?transport=tcp",
+                username: "b561af680d91df9324a5c679",
+                credential: "A+kBgNLZwU9c2zgb"
+            },
+            {
+                urls: "turn:standard.relay.metered.ca:443",
+                username: "b561af680d91df9324a5c679",
+                credential: "A+kBgNLZwU9c2zgb"
+            },
+            {
+                urls: "turns:standard.relay.metered.ca:443?transport=tcp",
+                username: "b561af680d91df9324a5c679",
+                credential: "A+kBgNLZwU9c2zgb"
             }
-            if (audioCtx.state === 'suspended') {
-                try { audioCtx.resume(); } catch (e) {}
-            }
-            return audioCtx;
-        }
-
-        function unlockAudio() {
-            ensureAudioContext();
-        }
-
-        document.addEventListener('click', unlockAudio);
-        document.addEventListener('keydown', unlockAudio);
-        document.addEventListener('touchstart', unlockAudio);
-
-        var IMA_INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
-        var IMA_STEP_TABLE = [
-            7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
-            50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230,
-            253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
-            1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327,
-            3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442,
-            11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
         ];
 
-        function playPcmAudio(bytes) {
-            var ctx = ensureAudioContext();
-            if (!ctx || ctx.state !== 'running') return;
-            if (bytes.byteLength < 9) return;
-
-            var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-            var predL = view.getInt16(0, true);
-            var idxL = view.getUint8(2);
-            var predR = view.getInt16(4, true);
-            var idxR = view.getUint8(6);
-
-            var dataLen = bytes.byteLength - 8;
-            var sampleCount = 1 + dataLen;
-            var audioBuffer = ctx.createBuffer(2, sampleCount, audioSampleRate);
-            var left = audioBuffer.getChannelData(0);
-            var right = audioBuffer.getChannelData(1);
-
-            left[0] = predL / 32768.0;
-            right[0] = predR / 32768.0;
-
-            for (var i = 0; i < dataLen; i++) {
-                var b = bytes[8 + i];
-                var nibL = b & 0x0F;
-                var nibR = (b >> 4) & 0x0F;
-
-                var stepL = IMA_STEP_TABLE[idxL];
-                var diffL = stepL >> 3;
-                if (nibL & 4) diffL += stepL;
-                if (nibL & 2) diffL += stepL >> 1;
-                if (nibL & 1) diffL += stepL >> 2;
-                predL = (nibL & 8) ? (predL - diffL) : (predL + diffL);
-                if (predL > 32767) predL = 32767;
-                else if (predL < -32768) predL = -32768;
-                idxL += IMA_INDEX_TABLE[nibL];
-                if (idxL < 0) idxL = 0;
-                else if (idxL > 88) idxL = 88;
-                left[i + 1] = predL / 32768.0;
-
-                var stepR = IMA_STEP_TABLE[idxR];
-                var diffR = stepR >> 3;
-                if (nibR & 4) diffR += stepR;
-                if (nibR & 2) diffR += stepR >> 1;
-                if (nibR & 1) diffR += stepR >> 2;
-                predR = (nibR & 8) ? (predR - diffR) : (predR + diffR);
-                if (predR > 32767) predR = 32767;
-                else if (predR < -32768) predR = -32768;
-                idxR += IMA_INDEX_TABLE[nibR];
-                if (idxR < 0) idxR = 0;
-                else if (idxR > 88) idxR = 88;
-                right[i + 1] = predR / 32768.0;
-            }
-
-            var now = ctx.currentTime;
-            if (nextAudioTime < now || nextAudioTime - now > 0.18) {
-                nextAudioTime = now + 0.03;
-            }
-
-            var src = ctx.createBufferSource();
-            src.buffer = audioBuffer;
-            src.connect(ctx.destination);
-            src.start(nextAudioTime);
-            nextAudioTime += audioBuffer.duration;
-        }
+        var ws = null;
+        var pc = null;
+        var pendingCandidates = [];
 
         function getQueryParam(name) {
             var match = new RegExp('[?&]' + name + '=([^&#]*)').exec(window.location.search);
             return match ? decodeURIComponent(match[1]) : '';
         }
 
-        var relayRoom = getQueryParam('room');
-
-        function buildFrameUrl() {
-            var ts = new Date().getTime();
-            return relayRoom
-                ? ('/frame.jpg?room=' + encodeURIComponent(relayRoom) + '&t=' + ts)
-                : ('/frame.jpg?t=' + ts);
-        }
-
         function buildWsUrl() {
-            if (relayRoom) {
+            var room = getQueryParam('room');
+            if (room) {
                 var wsProto = (window.location.protocol === 'https:') ? 'wss://' : 'ws://';
-                return wsProto + window.location.host + '/ws?room=' + encodeURIComponent(relayRoom) + '&role=viewer';
+                return wsProto + window.location.host + '/ws?room=' + encodeURIComponent(room) + '&role=viewer';
             }
             var host = window.location.hostname || '192.168.43.1';
             var httpPort = parseInt(window.location.port || '8080', 10);
@@ -208,210 +80,125 @@
             return 'ws://' + host + ':' + wsPort;
         }
 
-        // Low-RAM reusable Image loader for Vewd 4.9 / Vestel MB211
-        function startFramePolling() {
-            if (pollingActive) return;
-            pollingActive = true;
-            mjpegEl.style.display = 'block';
+        function closePeer() {
+            if (pc) {
+                try { pc.close(); } catch (e) {}
+                pc = null;
+            }
+            pendingCandidates = [];
+        }
 
-            var loader = new Image();
-            function fetchNext() {
-                if (mode !== 'mjpeg') {
-                    pollingActive = false;
+        function unlockVideoPlayback() {
+            videoEl.muted = false;
+            var p = videoEl.play();
+            if (p && p.catch) p.catch(function () {});
+        }
+
+        document.addEventListener('click', unlockVideoPlayback);
+        document.addEventListener('keydown', unlockVideoPlayback);
+        document.addEventListener('touchstart', unlockVideoPlayback);
+
+        function handleOffer(sdp) {
+            closePeer();
+            var PeerConn = window.RTCPeerConnection || window.webkitRTCPeerConnection;
+            if (!PeerConn) return;
+
+            pc = new PeerConn({ iceServers: iceServers });
+
+            pc.ontrack = function (event) {
+                if (event.streams && event.streams[0]) {
+                    videoEl.srcObject = event.streams[0];
+                } else {
+                    var stream = videoEl.srcObject instanceof MediaStream ? videoEl.srcObject : new MediaStream();
+                    stream.addTrack(event.track);
+                    videoEl.srcObject = stream;
+                }
+                videoEl.muted = false;
+                var p = videoEl.play();
+                if (p && p.catch) {
+                    p.catch(function () {
+                        // Fallback to muted autoplay if browser blocks unmuted autoplay
+                        videoEl.muted = true;
+                        videoEl.play().catch(function () {});
+                    });
+                }
+            };
+
+            pc.onicecandidate = function (event) {
+                if (event.candidate && ws && ws.readyState === 1) {
+                    ws.send(JSON.stringify({
+                        type: 'candidate',
+                        sdpMid: event.candidate.sdpMid,
+                        sdpMLineIndex: event.candidate.sdpMLineIndex,
+                        candidate: event.candidate.candidate
+                    }));
+                }
+            };
+
+            pc.setRemoteDescription(new RTCSessionDescription({ type: 'offer', sdp: sdp }))
+                .then(function () {
+                    for (var i = 0; i < pendingCandidates.length; i++) {
+                        pc.addIceCandidate(pendingCandidates[i]).catch(function () {});
+                    }
+                    pendingCandidates = [];
+                    return pc.createAnswer();
+                })
+                .then(function (answer) {
+                    return pc.setLocalDescription(answer).then(function () {
+                        return answer;
+                    });
+                })
+                .then(function (answer) {
+                    if (ws && ws.readyState === 1) {
+                        ws.send(JSON.stringify({
+                            type: 'answer',
+                            sdp: answer.sdp
+                        }));
+                    }
+                })
+                .catch(function () {});
+        }
+
+        function connectSignaling() {
+            var wsUrl = buildWsUrl();
+            ws = new WebSocket(wsUrl);
+
+            ws.onopen = function () {
+                ws.send(JSON.stringify({ type: 'peer_ready' }));
+            };
+
+            ws.onmessage = function (event) {
+                if (typeof event.data !== 'string') return;
+                var msg;
+                try {
+                    msg = JSON.parse(event.data);
+                } catch (e) {
                     return;
                 }
-                loader.src = buildFrameUrl();
-            }
 
-            loader.onload = function () {
-                mjpegEl.src = loader.src;
-                setTimeout(fetchNext, 1);
-            };
-            loader.onerror = function () {
-                setTimeout(fetchNext, 120);
-            };
-
-            fetchNext();
-        }
-
-        function switchToMjpeg() {
-            if (mode === 'mjpeg') return;
-            mode = 'mjpeg';
-            if (fallbackTimer) {
-                clearTimeout(fallbackTimer);
-                fallbackTimer = null;
-            }
-            if (ws && ws.readyState === 1) {
-                try {
-                    ws.send(JSON.stringify({ type: 'switch_mjpeg' }));
-                } catch (e) {}
-            }
-            segmentQueue = [];
-            sourceBuffer = null;
-            mediaSource = null;
-            try {
-                videoEl.pause();
-                videoEl.removeAttribute('src');
-                videoEl.load();
-            } catch (e) {}
-            videoEl.style.display = 'none';
-
-            startFramePolling();
-        }
-
-        function flushQueue() {
-            if (!sourceBuffer || sourceBuffer.updating || segmentQueue.length === 0) return;
-            var chunk = segmentQueue.shift();
-            try {
-                sourceBuffer.appendBuffer(chunk);
-            } catch (e) {
-                switchToMjpeg();
-            }
-        }
-
-        function keepLowLatency() {
-            try {
-                if (videoEl.buffered && videoEl.buffered.length > 0) {
-                    var end = videoEl.buffered.end(videoEl.buffered.length - 1);
-                    if (end - videoEl.currentTime > 0.25) {
-                        videoEl.currentTime = end - 0.05;
-                    }
-                    if (sourceBuffer && !sourceBuffer.updating && videoEl.currentTime > 4) {
-                        var start = videoEl.buffered.start(0);
-                        if (videoEl.currentTime - start > 2.5) {
-                            sourceBuffer.remove(start, videoEl.currentTime - 1.5);
-                        }
-                    }
-                }
-            } catch (e) {}
-        }
-
-        function setupMse(codecMime) {
-            if (!window.MediaSource || !MediaSource.isTypeSupported(codecMime)) {
-                switchToMjpeg();
-                return;
-            }
-
-            segmentQueue = [];
-            sourceBuffer = null;
-            mediaSource = new MediaSource();
-            videoEl.style.display = 'block';
-            mjpegEl.style.display = 'none';
-            videoEl.src = URL.createObjectURL(mediaSource);
-
-            mediaSource.addEventListener('sourceopen', function () {
-                if (mode !== 'h264') return;
-                try {
-                    sourceBuffer = mediaSource.addSourceBuffer(codecMime);
-                    sourceBuffer.mode = 'segments';
-                    sourceBuffer.addEventListener('updateend', function () {
-                        keepLowLatency();
-                        flushQueue();
+                if (msg.type === 'offer' && msg.sdp) {
+                    handleOffer(msg.sdp);
+                } else if (msg.type === 'candidate' && msg.candidate) {
+                    var cand = new RTCIceCandidate({
+                        sdpMid: msg.sdpMid,
+                        sdpMLineIndex: msg.sdpMLineIndex,
+                        candidate: msg.candidate
                     });
-                    flushQueue();
-                    var p = videoEl.play();
-                    if (p && p.catch) p.catch(function () {});
-                } catch (e) {
-                    switchToMjpeg();
-                }
-            });
-        }
-
-        function startStream() {
-            var wsUrl = buildWsUrl();
-
-            if (isLegacyTvBrowser || !window.MediaSource || !window.WebSocket) {
-                switchToMjpeg();
-                // Still open WebSocket in audio-only mode if supported by Vewd
-                if (window.WebSocket) {
-                    try {
-                        ws = new WebSocket(wsUrl);
-                        ws.binaryType = 'arraybuffer';
-                        ws.onopen = function () {
-                            try { ws.send(JSON.stringify({ type: 'switch_mjpeg' })); } catch (e) {}
-                        };
-                        ws.onmessage = function (event) {
-                            if (typeof event.data === 'string') return;
-                            var raw = new Uint8Array(event.data);
-                            if (raw.length >= 2 && raw[0] === 2) {
-                                playPcmAudio(raw.subarray(1));
-                            }
-                        };
-                    } catch (e) {}
-                }
-                return;
-            }
-
-            mode = 'h264';
-            receivedFirstFrame = false;
-
-            fallbackTimer = setTimeout(function () {
-                if (mode === 'h264' && !receivedFirstFrame) {
-                    switchToMjpeg();
-                }
-            }, 2500);
-
-            try {
-                ws = new WebSocket(wsUrl);
-                ws.binaryType = 'arraybuffer';
-            } catch (e) {
-                switchToMjpeg();
-                return;
-            }
-
-            ws.onerror = function () {
-                if (!receivedFirstFrame && mode === 'h264') {
-                    switchToMjpeg();
+                    if (pc && pc.remoteDescription) {
+                        pc.addIceCandidate(cand).catch(function () {});
+                    } else {
+                        pendingCandidates.push(cand);
+                    }
                 }
             };
 
             ws.onclose = function () {
-                if (mode === 'h264' && !receivedFirstFrame) {
-                    switchToMjpeg();
-                }
-            };
-
-            ws.onmessage = function (event) {
-                if (typeof event.data === 'string') {
-                    try {
-                        var msg = JSON.parse(event.data);
-                        if (msg.type === 'force_mjpeg') {
-                            switchToMjpeg();
-                        } else if (msg.type === 'init' && msg.codec && mode === 'h264') {
-                            if (msg.sampleRate) audioSampleRate = msg.sampleRate;
-                            if (msg.channels) audioChannels = msg.channels;
-                            ensureAudioContext();
-                            setupMse(msg.codec);
-                        }
-                    } catch (e) {}
-                    return;
-                }
-
-                var raw = new Uint8Array(event.data);
-                if (raw.length < 2) return;
-                var packetType = raw[0];
-                var payload = raw.subarray(1);
-
-                if (packetType === 1 && mode === 'h264') {
-                    if (!receivedFirstFrame) {
-                        receivedFirstFrame = true;
-                        if (fallbackTimer) {
-                            clearTimeout(fallbackTimer);
-                            fallbackTimer = null;
-                        }
-                    }
-                    if (segmentQueue.length > 6) {
-                        segmentQueue = segmentQueue.slice(-1);
-                    }
-                    segmentQueue.push(payload);
-                    flushQueue();
-                } else if (packetType === 2) {
-                    playPcmAudio(payload);
-                }
+                closePeer();
+                setTimeout(connectSignaling, 1500);
             };
         }
 
-        startStream();
+        connectSignaling();
     })();
 </script>
 </body>
