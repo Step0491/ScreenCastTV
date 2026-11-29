@@ -347,6 +347,10 @@ class MainActivity : AppCompatActivity() {
             putExtra(ScreenCastService.EXTRA_MODE, mode)
             putExtra(ScreenCastService.EXTRA_HTTP_PORT, selectedPort)
             putExtra(ScreenCastService.EXTRA_DISPLAY_IP, selectedIp)
+            putExtra(
+                ScreenCastService.EXTRA_UDP_TARGET,
+                binding.etUdpTarget.text?.toString()?.trim().orEmpty()
+            )
         }
         ContextCompat.startForegroundService(this, intent)
         isCasting = true
@@ -371,6 +375,7 @@ class MainActivity : AppCompatActivity() {
         binding.cbHighFps.isEnabled = !isCasting
         binding.spinnerIp.isEnabled = !isCasting
         binding.etManualPort.isEnabled = !isCasting
+        binding.etUdpTarget.isEnabled = !isCasting
     }
 
     private fun getScreenMetrics(): Triple<Int, Int, Int> {

@@ -41,6 +41,7 @@ class ScreenCastService : Service() {
         const val EXTRA_MODE = "mode" // "auto", "h264", "mjpeg"
         const val EXTRA_HTTP_PORT = "http_port"
         const val EXTRA_DISPLAY_IP = "display_ip"
+        const val EXTRA_UDP_TARGET = "udp_target" // optional "ip:port" for UDP direct
         const val EXTRA_STATUS_TEXT = "status_text"
         const val EXTRA_IS_RUNNING = "is_running"
 
@@ -54,6 +55,7 @@ class ScreenCastService : Service() {
     private var h264Caster: H264Caster? = null
     private var mjpegCaster: MjpegCaster? = null
     private var audioCaster: AudioCaster? = null
+    private var udpStreamer: UdpStreamer? = null
     private var displayManager: DisplayManager? = null
 
     private var shortSide: Int = 1080
@@ -68,6 +70,7 @@ class ScreenCastService : Service() {
     private var preferredMode: String = "auto"
     private var httpPort: Int = 8080
     private var displayIp: String = "192.168.43.1"
+    private var udpTarget: String = ""
     private var activeEngine: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -99,6 +102,7 @@ class ScreenCastService : Service() {
                 displayIp = intent.getStringExtra(EXTRA_DISPLAY_IP)
                     ?.takeIf { it.isNotBlank() }
                     ?: NetworkUtils.getLocalIpAddress()
+                udpTarget = intent.getStringExtra(EXTRA_UDP_TARGET)?.trim().orEmpty()
                 startForegroundNotification()
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
                 @Suppress("DEPRECATION")
@@ -288,6 +292,15 @@ class ScreenCastService : Service() {
         webServer = server
         server.start()
 
+        if (udpTarget.isNotEmpty()) {
+            val parts = udpTarget.split(":")
+            val host = parts.getOrNull(0)?.trim().orEmpty()
+            val port = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: 5000
+            if (host.isNotEmpty() && port in 1024..65535) {
+                udpStreamer = UdpStreamer(host, port).apply { start() }
+            }
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
@@ -337,6 +350,9 @@ class ScreenCastService : Service() {
                 onMediaSegment = { segmentBytes, isKey ->
                     webServer?.broadcastH264Segment(segmentBytes, isKey)
                 },
+                onRawAnnexB = { rawBytes ->
+                    udpStreamer?.sendRawAnnexB(rawBytes)
+                },
                 onError = { msg ->
                     emitStatus(msg, true)
                     switchEngine("mjpeg")
@@ -364,6 +380,9 @@ class ScreenCastService : Service() {
 
         audioCaster?.stop()
         audioCaster = null
+
+        udpStreamer?.stop()
+        udpStreamer = null
 
         h264Caster?.stop()
         h264Caster = null

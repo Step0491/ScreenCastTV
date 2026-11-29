@@ -15,6 +15,7 @@ class H264Caster(
     private val bitrateBps: Int,
     private val onInitSegment: (codec: String, initBytes: ByteArray) -> Unit,
     private val onMediaSegment: (segmentBytes: ByteArray, isKeyFrame: Boolean) -> Unit,
+    private val onRawAnnexB: ((annexBBytes: ByteArray) -> Unit)? = null,
     private val onError: (String) -> Unit
 ) {
 
@@ -115,6 +116,7 @@ class H264Caster(
                             outBuf.get(data)
 
                             val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                            onRawAnnexB?.invoke(data)
                             if (isConfig) {
                                 handleCodecConfig(data)
                             } else {
