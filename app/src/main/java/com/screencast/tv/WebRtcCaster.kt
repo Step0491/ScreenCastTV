@@ -61,12 +61,15 @@ class WebRtcCaster(
     private var internalAudioRecord: AudioRecord? = null
     private var audioThread: Thread? = null
     private val audioRunning = AtomicBoolean(false)
-    private val audioRing = ByteArray(48_000 * 2 * 2) // 1s stereo ring buffer
+    private val audioRing = ByteArray(48_000 * 2 * 2) // 1s stereo PCM16LE ring buffer
     private var ringWritePos = 0
     private var ringReadPos = 0
     private var ringAvailable = 0
     private val ringLock = Any()
+
     private var lastOfferRequestMs = 0L
+    private var remoteDescriptionSet = false
+    private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
 
     private val iceServers = listOf(
         PeerConnection.IceServer.builder("stun:stun.relay.metered.ca:80").createIceServer(),
@@ -98,14 +101,15 @@ class WebRtcCaster(
         val egl = EglBase.create()
         eglBase = egl
 
+        // Use safe mono hardware ADM input (supported on all Android devices) and inject internal audio
         val adm = JavaAudioDeviceModule.builder(context)
             .setSampleRate(48_000)
-            .setUseStereoInput(true)
-            .setUseLowLatency(true)
+            .setUseStereoInput(false)
+            .setUseLowLatency(false)
             .setUseHardwareAcousticEchoCanceler(false)
             .setUseHardwareNoiseSuppressor(false)
-            .setAudioRecordDataCallback { _, _, _, audioBuffer ->
-                fillWithInternalAudio(audioBuffer)
+            .setAudioRecordDataCallback { _, channelCount, _, audioBuffer ->
+                fillWithInternalAudio(channelCount, audioBuffer)
             }
             .createAudioDeviceModule()
 
@@ -227,24 +231,41 @@ class WebRtcCaster(
         }
     }
 
-    private fun fillWithInternalAudio(target: ByteBuffer) {
-        val needed = target.remaining()
+    private fun fillWithInternalAudio(targetChannels: Int, target: ByteBuffer) {
+        val targetBytes = target.remaining()
         target.rewind()
         if (!audioRunning.get()) {
-            // Silence when internal audio capture isn't active (never leak mic)
-            for (i in 0 until needed) target.put(0)
+            for (i in 0 until targetBytes) target.put(0)
             target.rewind()
             return
         }
+
+        val stereoBytesNeeded = if (targetChannels == 1) targetBytes * 2 else targetBytes
         synchronized(ringLock) {
-            if (ringAvailable >= needed) {
-                for (i in 0 until needed) {
-                    target.put(audioRing[ringReadPos])
-                    ringReadPos = (ringReadPos + 1) % audioRing.size
+            if (ringAvailable >= stereoBytesNeeded) {
+                if (targetChannels == 1) {
+                    val samples = targetBytes / 2
+                    for (i in 0 until samples) {
+                        val lLo = audioRing[ringReadPos].toInt() and 0xFF
+                        val lHi = audioRing[(ringReadPos + 1) % audioRing.size].toInt()
+                        val rLo = audioRing[(ringReadPos + 2) % audioRing.size].toInt() and 0xFF
+                        val rHi = audioRing[(ringReadPos + 3) % audioRing.size].toInt()
+                        ringReadPos = (ringReadPos + 4) % audioRing.size
+                        val left = (lHi shl 8) or lLo
+                        val right = (rHi shl 8) or rLo
+                        val mono = (left + right) / 2
+                        target.put((mono and 0xFF).toByte())
+                        target.put(((mono shr 8) and 0xFF).toByte())
+                    }
+                } else {
+                    for (i in 0 until targetBytes) {
+                        target.put(audioRing[ringReadPos])
+                        ringReadPos = (ringReadPos + 1) % audioRing.size
+                    }
                 }
-                ringAvailable -= needed
+                ringAvailable -= stereoBytesNeeded
             } else {
-                for (i in 0 until needed) target.put(0)
+                for (i in 0 until targetBytes) target.put(0)
             }
         }
         target.rewind()
@@ -265,6 +286,8 @@ class WebRtcCaster(
             peerConnection?.dispose()
         } catch (_: Exception) {}
         peerConnection = null
+        remoteDescriptionSet = false
+        pendingRemoteCandidates.clear()
 
         val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
@@ -276,9 +299,11 @@ class WebRtcCaster(
 
             override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
                 when (newState) {
+                    PeerConnection.IceConnectionState.CHECKING ->
+                        onStateChanged("Connessione P2P in corso (ICE checking)...")
                     PeerConnection.IceConnectionState.CONNECTED,
                     PeerConnection.IceConnectionState.COMPLETED ->
-                        onStateChanged("Connesso WebRTC UDP/STUN/TURN (${width}x${height})")
+                        onStateChanged("Connesso WebRTC (${width}x${height})")
                     PeerConnection.IceConnectionState.DISCONNECTED ->
                         onStateChanged("Ricevitore disconnesso, in attesa...")
                     PeerConnection.IceConnectionState.FAILED ->
@@ -312,19 +337,15 @@ class WebRtcCaster(
         peerConnection = pc
         videoSender = pc.addTrack(vTrack, listOf("SCREEN_STREAM"))
         pc.addTrack(aTrack, listOf("SCREEN_STREAM"))
-        configureBitrate()
 
-        val constraints = MediaConstraints().apply {
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "false"))
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
-        }
-
+        // Unified Plan empty constraints: sendonly tracks are added above
         pc.createOffer(object : SdpObserver {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 if (desc == null) return
                 pc.setLocalDescription(object : SdpObserver {
                     override fun onCreateSuccess(p0: SessionDescription?) {}
                     override fun onSetSuccess() {
+                        onStateChanged("Offerta SDP inviata, attendo ricevitore...")
                         val json = JSONObject().apply {
                             put("type", "offer")
                             put("sdp", desc.description)
@@ -332,48 +353,70 @@ class WebRtcCaster(
                         sendSignaling(json)
                     }
                     override fun onCreateFailure(err: String?) {}
-                    override fun onSetFailure(err: String?) {}
+                    override fun onSetFailure(err: String?) {
+                        onStateChanged("Errore local SDP: $err")
+                    }
                 }, desc)
             }
 
             override fun onSetSuccess() {}
-            override fun onCreateFailure(error: String?) {}
+            override fun onCreateFailure(error: String?) {
+                onStateChanged("Errore createOffer: $error")
+            }
             override fun onSetFailure(error: String?) {}
-        }, constraints)
+        }, MediaConstraints())
     }
 
     private fun configureBitrate() {
         val sender = videoSender ?: return
-        val params = sender.parameters
-        params.degradationPreference = if (isGamesMode) {
-            RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
-        } else {
-            RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
-        }
-        for (encoding in params.encodings) {
-            encoding.maxBitrateBps = bitrateBps
-            encoding.minBitrateBps = bitrateBps / 4
-            encoding.maxFramerate = fps
-        }
-        sender.parameters = params
+        try {
+            val params = sender.parameters
+            params.degradationPreference = if (isGamesMode) {
+                RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+            } else {
+                RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+            }
+            for (encoding in params.encodings) {
+                encoding.maxBitrateBps = bitrateBps
+                encoding.maxFramerate = fps
+            }
+            sender.parameters = params
+        } catch (_: Exception) {}
     }
 
+    @Synchronized
     fun setRemoteAnswer(sdp: String) {
         val pc = peerConnection ?: return
         val desc = SessionDescription(SessionDescription.Type.ANSWER, sdp)
         pc.setRemoteDescription(object : SdpObserver {
             override fun onCreateSuccess(p0: SessionDescription?) {}
             override fun onSetSuccess() {
+                synchronized(this@WebRtcCaster) {
+                    remoteDescriptionSet = true
+                    for (cand in pendingRemoteCandidates) {
+                        pc.addIceCandidate(cand)
+                    }
+                    pendingRemoteCandidates.clear()
+                }
                 configureBitrate()
+                onStateChanged("Answer ricevuta, negoziazione ICE...")
             }
             override fun onCreateFailure(err: String?) {}
-            override fun onSetFailure(err: String?) {}
+            override fun onSetFailure(err: String?) {
+                onStateChanged("Errore answer SDP: $err")
+            }
         }, desc)
     }
 
+    @Synchronized
     fun addRemoteCandidate(sdpMid: String?, sdpMLineIndex: Int, candidate: String) {
         val pc = peerConnection ?: return
-        pc.addIceCandidate(IceCandidate(sdpMid ?: "0", sdpMLineIndex, candidate))
+        val ice = IceCandidate(sdpMid ?: "0", sdpMLineIndex, candidate)
+        if (remoteDescriptionSet) {
+            pc.addIceCandidate(ice)
+        } else {
+            pendingRemoteCandidates.add(ice)
+        }
     }
 
     fun changeOrientation(newWidth: Int, newHeight: Int) {

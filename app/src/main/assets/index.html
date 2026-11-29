@@ -36,6 +36,7 @@
             justify-content: center;
             background: #0B0F15;
             padding: 20px;
+            z-index: 30;
         }
         .card {
             width: 100%;
@@ -86,6 +87,22 @@
         .card button:hover {
             background: #0369A1;
         }
+        #statusBanner {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(22, 27, 36, 0.92);
+            border: 1px solid #2F3B52;
+            color: #E2E8F0;
+            padding: 14px 20px;
+            border-radius: 12px;
+            font-size: 14px;
+            text-align: center;
+            z-index: 15;
+            display: none;
+            max-width: 90vw;
+        }
         #audioHint {
             position: fixed;
             bottom: 20px;
@@ -114,6 +131,7 @@
 </div>
 
 <video id="remoteVideo" autoplay playsinline></video>
+<div id="statusBanner">Inizializzazione...</div>
 <div id="audioHint">Clicca qui per attivare l'audio</div>
 
 <script>
@@ -122,6 +140,7 @@
         var roomGate = document.getElementById('roomGate');
         var roomInput = document.getElementById('roomInput');
         var joinBtn = document.getElementById('joinBtn');
+        var statusBanner = document.getElementById('statusBanner');
         var audioHint = document.getElementById('audioHint');
 
         var iceServers = [
@@ -154,6 +173,26 @@
         var activeRoom = '';
         var isRelayHost = (window.location.protocol === 'https:' ||
             window.location.hostname.indexOf('onrender.com') !== -1);
+
+        function showStatus(text) {
+            statusBanner.textContent = text;
+            statusBanner.style.display = 'block';
+        }
+
+        function hideStatus() {
+            statusBanner.style.display = 'none';
+        }
+
+        videoEl.addEventListener('playing', function () {
+            if (videoEl.videoWidth > 0) {
+                hideStatus();
+            }
+        });
+        videoEl.addEventListener('loadeddata', function () {
+            if (videoEl.videoWidth > 0) {
+                hideStatus();
+            }
+        });
 
         function getQueryParam(name) {
             var match = new RegExp('[?&]' + name + '=([^&#]*)').exec(window.location.search);
@@ -194,9 +233,31 @@
         function handleOffer(sdp) {
             closePeer();
             var PeerConn = window.RTCPeerConnection || window.webkitRTCPeerConnection;
-            if (!PeerConn) return;
+            if (!PeerConn) {
+                showStatus('Browser non compatibile con WebRTC');
+                return;
+            }
 
+            showStatus('Offerta ricevuta. Negoziazione P2P (STUN/TURN)...');
             pc = new PeerConn({ iceServers: iceServers });
+
+            pc.oniceconnectionstatechange = function () {
+                if (!pc) return;
+                var st = pc.iceConnectionState;
+                if (st === 'checking') {
+                    showStatus('Connessione UDP/STUN/TURN in corso...');
+                } else if (st === 'connected' || st === 'completed') {
+                    if (videoEl.videoWidth > 0) {
+                        hideStatus();
+                    } else {
+                        showStatus('P2P connesso! Attendo primo fotogramma dallo smartphone...');
+                    }
+                } else if (st === 'failed') {
+                    showStatus('Connessione P2P fallita (ICE failed)');
+                } else if (st === 'disconnected') {
+                    showStatus('Connessione persa, riconnessione...');
+                }
+            };
 
             pc.ontrack = function (event) {
                 videoEl.style.display = 'block';
@@ -213,17 +274,20 @@
                     }
                 }
 
-                if (videoEl.paused) {
+                // Start muted first so Chrome/Edge never blocks video rendering, then try unmuting
+                videoEl.muted = true;
+                videoEl.play().then(function () {
                     videoEl.muted = false;
-                    var p = videoEl.play();
-                    if (p && p.catch) {
-                        p.catch(function () {
+                    setTimeout(function () {
+                        if (videoEl.paused) {
                             videoEl.muted = true;
                             audioHint.style.display = 'block';
                             videoEl.play().catch(function () {});
-                        });
-                    }
-                }
+                        }
+                    }, 150);
+                }).catch(function () {
+                    audioHint.style.display = 'block';
+                });
             };
 
             pc.onicecandidate = function (event) {
@@ -258,19 +322,28 @@
                         }));
                     }
                 })
-                .catch(function () {});
+                .catch(function (err) {
+                    showStatus('Errore WebRTC: ' + (err && err.message ? err.message : err));
+                });
         }
 
         function connectSignaling() {
             roomGate.style.display = 'none';
             videoEl.style.display = 'block';
+            showStatus(
+                activeRoom
+                    ? ('Connessione stanza ' + activeRoom + ' al server...')
+                    : 'Connessione WebSocket locale...'
+            );
 
             var wsUrl = buildWsUrl();
             ws = new WebSocket(wsUrl);
 
             ws.onopen = function () {
-                // Only send peer_ready on local WebSocket; the online relay server emits it automatically
-                if (!activeRoom) {
+                if (activeRoom) {
+                    showStatus('Stanza ' + activeRoom + ' pronta. In attesa dello smartphone...');
+                } else {
+                    showStatus('Connesso in locale. In attesa video...');
                     ws.send(JSON.stringify({ type: 'peer_ready' }));
                 }
             };
@@ -300,8 +373,13 @@
                 }
             };
 
+            ws.onerror = function () {
+                showStatus('Errore connessione signaling');
+            };
+
             ws.onclose = function () {
                 closePeer();
+                showStatus('Signaling disconnesso, riconnessione...');
                 setTimeout(connectSignaling, 1500);
             };
         }
