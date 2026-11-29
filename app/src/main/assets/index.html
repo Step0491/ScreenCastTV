@@ -236,9 +236,14 @@
                 waitOverlay.style.display = 'none';
                 videoEl.style.display = 'block';
 
-                // Zero jitter-buffer delay hint for low-latency gaming playback
-                if (event.receiver && 'playoutDelayHint' in event.receiver) {
-                    try { event.receiver.playoutDelayHint = 0; } catch (e) {}
+                // Zero jitter-buffer delay hints for low-latency gaming playback (video + audio)
+                if (event.receiver) {
+                    if ('playoutDelayHint' in event.receiver) {
+                        try { event.receiver.playoutDelayHint = 0; } catch (e) {}
+                    }
+                    if ('jitterBufferTarget' in event.receiver) {
+                        try { event.receiver.jitterBufferTarget = 0; } catch (e) {}
+                    }
                 }
 
                 var incomingStream = (event.streams && event.streams[0]) ? event.streams[0] : null;

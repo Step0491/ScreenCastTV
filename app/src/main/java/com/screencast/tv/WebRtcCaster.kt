@@ -122,8 +122,8 @@ class WebRtcCaster(
             }
             .createAudioDeviceModule()
 
-        // Zero-copy GPU Texture hardware encoding (H.264 High Profile + VP8 HW) for 60 FPS gaming
-        val encoderFactory = DefaultVideoEncoderFactory(egl.eglBaseContext, true, true)
+        // Zero-copy GPU Texture encoding without High Profile B-frames (0 frame reorder latency)
+        val encoderFactory = DefaultVideoEncoderFactory(egl.eglBaseContext, true, false)
         val decoderFactory = DefaultVideoDecoderFactory(egl.eglBaseContext)
 
         val pcf = PeerConnectionFactory.builder()
@@ -213,7 +213,8 @@ class WebRtcCaster(
             record.startRecording()
 
             audioThread = Thread({
-                val tmp = ByteArray(3840)
+                val tmp = ByteArray(1920) // 10ms stereo chunk at 48kHz for minimal audio latency
+                val maxRingLagBytes = 7680 // Cap ring buffer lag at 40ms
                 while (audioRunning.get()) {
                     val read = record.read(tmp, 0, tmp.size, AudioRecord.READ_BLOCKING)
                     if (read > 0) {
@@ -226,6 +227,11 @@ class WebRtcCaster(
                                 } else {
                                     ringReadPos = (ringReadPos + 1) % audioRing.size
                                 }
+                            }
+                            if (ringAvailable > maxRingLagBytes) {
+                                val skip = ringAvailable - maxRingLagBytes
+                                ringReadPos = (ringReadPos + skip) % audioRing.size
+                                ringAvailable = maxRingLagBytes
                             }
                         }
                     } else if (read < 0) {
@@ -299,8 +305,8 @@ class WebRtcCaster(
             enableCpuOveruseDetection = false
             suspendBelowMinBitrate = false
             combinedAudioVideoBwe = true
-            screencastMinBitrate = 1_500_000
-            audioJitterBufferMaxPackets = 20
+            screencastMinBitrate = 600_000
+            audioJitterBufferMaxPackets = 10
             audioJitterBufferFastAccelerate = true
         }
 
@@ -417,7 +423,7 @@ class WebRtcCaster(
                     RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
                 }
                 for (encoding in params.encodings) {
-                    encoding.minBitrateBps = 1_500_000
+                    encoding.minBitrateBps = 600_000
                     encoding.maxBitrateBps = bitrateBps
                     encoding.maxFramerate = fps
                     encoding.bitratePriority = 4.0
@@ -583,9 +589,9 @@ class WebRtcCaster(
                 }
             }
 
-            // Inject high-quality bitrate parameters on video fmtp & stereo Opus on audio fmtp
-            val startKbps = (maxBitrateKbps / 2).coerceAtLeast(2500)
-            val minKbps = 1500
+            // Inject balanced bitrate parameters (avoid bufferbloat) & stereo Opus on audio fmtp
+            val startKbps = (maxBitrateKbps / 2).coerceIn(1000, 2200)
+            val minKbps = 500
             for (i in lines.indices) {
                 val line = lines[i]
                 if (line.startsWith("a=fmtp:")) {

@@ -21,11 +21,11 @@ class SdpTunerTest {
             "a=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640c1f"
         ).joinToString("\r\n")
 
-        val tuned = WebRtcCaster.tuneSdp(sampleSdp, 8000)
+        val tuned = WebRtcCaster.tuneSdp(sampleSdp, 4000)
 
         assertTrue(tuned.contains("m=video 9 UDP/TLS/RTP/SAVPF 98 102 96"))
-        assertTrue(tuned.contains("x-google-max-bitrate=8000"))
-        assertTrue(tuned.contains("x-google-start-bitrate=4000"))
+        assertTrue(tuned.contains("x-google-max-bitrate=4000"))
+        assertTrue(tuned.contains("x-google-start-bitrate=2000"))
         assertTrue(tuned.contains("stereo=1;sprop-stereo=1;maxaveragebitrate=128000"))
     }
 }

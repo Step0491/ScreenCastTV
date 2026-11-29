@@ -32,6 +32,7 @@ class ScreenCastService : Service() {
         const val EXTRA_HEIGHT = "height"
         const val EXTRA_FPS = "fps"
         const val EXTRA_BITRATE = "bitrate"
+        const val EXTRA_IS_GAMES = "is_games"
         const val EXTRA_RELAY_URL = "relay_url"
         const val EXTRA_ROOM_CODE = "room_code"
         const val EXTRA_STATUS_TEXT = "status_text"
@@ -51,8 +52,9 @@ class ScreenCastService : Service() {
     private var currentHeight: Int = 1280
     private var lastIsLandscape: Boolean = false
 
-    private var targetFps: Int = 60
+    private var targetFps: Int = 30
     private var targetBitrate: Int = 2_500_000
+    private var isGamesMode: Boolean = true
     private var relayUrl: String = "https://screencasttv.onrender.com"
     private var roomCode: String = ""
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -92,8 +94,9 @@ class ScreenCastService : Service() {
                 val reqH = intent.getIntExtra(EXTRA_HEIGHT, 1280)
                 shortSide = minOf(reqW, reqH)
                 longSide = maxOf(reqW, reqH)
-                targetFps = intent.getIntExtra(EXTRA_FPS, 60)
+                targetFps = intent.getIntExtra(EXTRA_FPS, 30)
                 targetBitrate = intent.getIntExtra(EXTRA_BITRATE, 2_500_000)
+                isGamesMode = intent.getBooleanExtra(EXTRA_IS_GAMES, true)
 
                 @Suppress("DEPRECATION")
                 val resultData: Intent? = intent.getParcelableExtra(EXTRA_RESULT_DATA)
@@ -199,7 +202,7 @@ class ScreenCastService : Service() {
             height = currentHeight,
             fps = targetFps,
             bitrateBps = targetBitrate,
-            isGamesMode = targetFps >= 50,
+            isGamesMode = isGamesMode,
             sendToPeer = { peerId, json ->
                 relayClient?.sendToPeer(peerId, json)
             },

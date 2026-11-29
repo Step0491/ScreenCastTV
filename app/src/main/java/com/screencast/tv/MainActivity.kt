@@ -320,14 +320,15 @@ class MainActivity : AppCompatActivity() {
         updateUrlPreview()
 
         val (nativeW, nativeH) = getScreenDimensions()
-        val isGamesMode = binding.rgPreset.checkedRadioButtonId == R.id.rbPresetGames
+        val checkedId = binding.rgPreset.checkedRadioButtonId
+        val isGamesMode = checkedId != R.id.rbPresetFilm
 
-        val (targetW, targetH, bitrate) = if (isGamesMode) {
-            scaleToMaxSide(nativeW, nativeH, 1280, 8_000_000)
-        } else {
-            scaleToMaxSide(nativeW, nativeH, 1920, 10_000_000)
+        val (targetW, targetH, bitrate) = when (checkedId) {
+            R.id.rbPresetGames60 -> scaleToMaxSide(nativeW, nativeH, 1280, 4_000_000)
+            R.id.rbPresetFilm -> scaleToMaxSide(nativeW, nativeH, 1920, 5_000_000)
+            else -> scaleToMaxSide(nativeW, nativeH, 1280, 2_500_000)
         }
-        val fps = if (isGamesMode) 60 else 30
+        val fps = if (checkedId == R.id.rbPresetGames60) 60 else 30
 
         val intent = Intent(this, ScreenCastService::class.java).apply {
             action = ScreenCastService.ACTION_START
@@ -336,12 +337,17 @@ class MainActivity : AppCompatActivity() {
             putExtra(ScreenCastService.EXTRA_HEIGHT, targetH)
             putExtra(ScreenCastService.EXTRA_FPS, fps)
             putExtra(ScreenCastService.EXTRA_BITRATE, bitrate)
+            putExtra(ScreenCastService.EXTRA_IS_GAMES, isGamesMode)
             putExtra(ScreenCastService.EXTRA_RELAY_URL, relayUrl)
             putExtra(ScreenCastService.EXTRA_ROOM_CODE, roomCode)
         }
         ContextCompat.startForegroundService(this, intent)
         isCasting = true
-        val modeLabel = if (isGamesMode) "Giochi 60 FPS" else "Film FHD 30 FPS"
+        val modeLabel = when (checkedId) {
+            R.id.rbPresetGames60 -> "Giochi 60 FPS"
+            R.id.rbPresetFilm -> "Film FHD 30 FPS"
+            else -> "Giochi 30 FPS"
+        }
         updateUiState("Avvio $modeLabel · Stanza $roomCode...")
     }
 
