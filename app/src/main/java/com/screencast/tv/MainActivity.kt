@@ -4,11 +4,12 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
@@ -17,8 +18,7 @@ import android.text.TextWatcher
 import android.util.DisplayMetrics
 import android.view.View
 import android.view.WindowManager
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -39,7 +39,6 @@ class MainActivity : AppCompatActivity() {
     private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var pendingUpdateInfo: AppUpdater.UpdateInfo? = null
     private var pendingInstallApk: File? = null
-    private var availableIps: List<NetworkUtils.InterfaceIp> = emptyList()
 
     private val permissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -51,7 +50,7 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            startCastService(result.resultCode, result.data!!)
+            startCastService(result.data!!)
         } else {
             binding.tvStatus.text = "Permesso cattura schermo negato"
         }
@@ -75,13 +74,28 @@ class MainActivity : AppCompatActivity() {
         binding.tvVersion.text =
             "Versione: ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})"
 
-        setupAddressEditors()
-        refreshIpAddress()
-        updateUiState("Pronto. Connetti il dispositivo alla stessa rete e apri l'URL.")
+        setupOnlineFields()
+        updateUiState("Pronto. Premi Avvia Trasmissione e apri il link sul ricevitore.")
         checkForUpdates(autoPrompt = true)
 
-        binding.btnRefreshIp.setOnClickListener {
-            refreshIpAddress()
+        binding.btnCopyLink.setOnClickListener {
+            val url = getCurrentViewerUrl() ?: return@setOnClickListener
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("ScreenCast URL", url))
+            Toast.makeText(this, "Link copiato", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnShareLink.setOnClickListener {
+            val url = getCurrentViewerUrl() ?: return@setOnClickListener
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, url)
+            }
+            startActivity(Intent.createChooser(shareIntent, "Condividi link stanza"))
+        }
+
+        binding.btnNewRoom.setOnClickListener {
+            binding.etRoomCode.setText((1000..9999).random().toString())
         }
 
         binding.btnToggleCast.setOnClickListener {
@@ -97,23 +111,12 @@ class MainActivity : AppCompatActivity() {
             if (readyUpdate != null && readyUpdate.isUpdateAvailable) {
                 startUpdateDownload(readyUpdate)
             } else {
-                checkForUpdates()
+                checkForUpdates(autoPrompt = false)
             }
         }
     }
 
-    private fun setupAddressEditors() {
-        val watcher = object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: Editable?) {
-                updateUrlPreview()
-            }
-        }
-        binding.etManualPort.addTextChangedListener(watcher)
-        binding.etRelayUrl.addTextChangedListener(watcher)
-        binding.etRoomCode.addTextChangedListener(watcher)
-
+    private fun setupOnlineFields() {
         val prefs = getSharedPreferences("screencast_prefs", Context.MODE_PRIVATE)
         val savedRelay = prefs.getString("relay_url", "") ?: ""
         binding.etRelayUrl.setText(
@@ -124,43 +127,27 @@ class MainActivity : AppCompatActivity() {
             savedRoom.ifEmpty { (1000..9999).random().toString() }
         )
 
-        binding.cbOnlineRelay.setOnCheckedChangeListener { _, isChecked ->
-            binding.layoutRelayFields.visibility = if (isChecked) View.VISIBLE else View.GONE
-            updateUrlPreview()
-        }
-
-        binding.spinnerIp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+        val watcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
                 updateUrlPreview()
             }
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
+        binding.etRelayUrl.addTextChangedListener(watcher)
+        binding.etRoomCode.addTextChangedListener(watcher)
+        updateUrlPreview()
     }
 
-    private fun getSelectedIp(): String {
-        val idx = binding.spinnerIp.selectedItemPosition
-        return availableIps.getOrNull(idx)?.ip ?: NetworkUtils.getLocalIpAddress()
-    }
-
-    private fun getSelectedPort(): Int {
-        return binding.etManualPort.text?.toString()?.trim()?.toIntOrNull()
-            ?.coerceIn(1024, 65534) ?: 8080
+    private fun getCurrentViewerUrl(): String? {
+        val relay = binding.etRelayUrl.text?.toString()?.trim().orEmpty()
+        val room = binding.etRoomCode.text?.toString()?.trim().orEmpty()
+        if (relay.isEmpty() || room.isEmpty()) return null
+        return RelayClient.buildViewerUrl(relay, room)
     }
 
     private fun updateUrlPreview() {
-        if (binding.cbOnlineRelay.isChecked) {
-            val relay = binding.etRelayUrl.text?.toString()?.trim().orEmpty()
-            val room = binding.etRoomCode.text?.toString()?.trim().orEmpty()
-            binding.tvUrl.text = if (relay.isNotEmpty() && room.isNotEmpty()) {
-                RelayClient.buildViewerUrl(relay, room)
-            } else {
-                "Inserisci URL Relay e Codice Stanza"
-            }
-        } else {
-            val ip = getSelectedIp()
-            val port = getSelectedPort()
-            binding.tvUrl.text = "http://$ip:$port"
-        }
+        binding.tvUrl.text = getCurrentViewerUrl() ?: "Inserisci URL Server e Codice Stanza"
     }
 
     override fun onResume() {
@@ -199,7 +186,7 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun checkForUpdates(autoPrompt: Boolean = false) {
+    private fun checkForUpdates(autoPrompt: Boolean) {
         if (!autoPrompt) {
             binding.btnUpdate.isEnabled = false
             binding.progressBarUpdate.visibility = View.VISIBLE
@@ -289,21 +276,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun refreshIpAddress() {
-        availableIps = NetworkUtils.getAvailableIpAddresses()
-        val labels = if (availableIps.isNotEmpty()) {
-            availableIps.map { it.displayLabel() }
-        } else {
-            listOf("192.168.43.1 (Default)")
-        }
-        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels).apply {
-            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        }
-        binding.spinnerIp.adapter = adapter
-        updateUrlPreview()
-    }
-
     private fun checkPermissionsAndStart() {
+        val relay = binding.etRelayUrl.text?.toString()?.trim().orEmpty()
+        val room = binding.etRoomCode.text?.toString()?.trim().orEmpty()
+        if (relay.isEmpty() || room.isEmpty()) {
+            binding.tvStatus.text = "Inserisci URL Server e Codice Stanza"
+            return
+        }
+
         val needed = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -326,59 +306,43 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestScreenCapture() {
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-        } else {
-            mpm.createScreenCaptureIntent()
-        }
-        screenCaptureLauncher.launch(intent)
+        // Standard intent allows the user to choose either Full Screen or Single App
+        screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
     }
 
-    private fun startCastService(resultCode: Int, data: Intent) {
-        val selectedIp = getSelectedIp()
-        val selectedPort = getSelectedPort()
+    private fun startCastService(data: Intent) {
+        val relayUrl = binding.etRelayUrl.text?.toString()?.trim().orEmpty()
+        val roomCode = binding.etRoomCode.text?.toString()?.trim().orEmpty()
+        getSharedPreferences("screencast_prefs", Context.MODE_PRIVATE).edit()
+            .putString("relay_url", relayUrl)
+            .putString("room_code", roomCode)
+            .apply()
         updateUrlPreview()
 
-        val (nativeW, nativeH, density) = getScreenMetrics()
+        val (nativeW, nativeH) = getScreenDimensions()
         val isGamesMode = binding.rgPreset.checkedRadioButtonId == R.id.rbPresetGames
 
         val (targetW, targetH, bitrate) = if (isGamesMode) {
-            scaleToMaxSide(nativeW, nativeH, 1280, 4_000_000)
+            scaleToMaxSide(nativeW, nativeH, 1280, 2_500_000)
         } else {
-            scaleToMaxSide(nativeW, nativeH, 1920, 6_000_000)
+            scaleToMaxSide(nativeW, nativeH, 1920, 3_800_000)
         }
         val fps = if (isGamesMode) 60 else 30
 
-        val relayEnabled = binding.cbOnlineRelay.isChecked
-        val relayUrl = if (relayEnabled) binding.etRelayUrl.text?.toString()?.trim().orEmpty() else ""
-        val roomCode = if (relayEnabled) binding.etRoomCode.text?.toString()?.trim().orEmpty() else ""
-
-        if (relayEnabled && relayUrl.isNotEmpty()) {
-            getSharedPreferences("screencast_prefs", Context.MODE_PRIVATE).edit()
-                .putString("relay_url", relayUrl)
-                .putString("room_code", roomCode)
-                .apply()
-        }
-
         val intent = Intent(this, ScreenCastService::class.java).apply {
             action = ScreenCastService.ACTION_START
-            putExtra(ScreenCastService.EXTRA_RESULT_CODE, resultCode)
             putExtra(ScreenCastService.EXTRA_RESULT_DATA, data)
             putExtra(ScreenCastService.EXTRA_WIDTH, targetW)
             putExtra(ScreenCastService.EXTRA_HEIGHT, targetH)
-            putExtra(ScreenCastService.EXTRA_DENSITY, density)
             putExtra(ScreenCastService.EXTRA_FPS, fps)
             putExtra(ScreenCastService.EXTRA_BITRATE, bitrate)
-            putExtra(ScreenCastService.EXTRA_MODE, "auto")
-            putExtra(ScreenCastService.EXTRA_HTTP_PORT, selectedPort)
-            putExtra(ScreenCastService.EXTRA_DISPLAY_IP, selectedIp)
             putExtra(ScreenCastService.EXTRA_RELAY_URL, relayUrl)
             putExtra(ScreenCastService.EXTRA_ROOM_CODE, roomCode)
         }
         ContextCompat.startForegroundService(this, intent)
         isCasting = true
         val modeLabel = if (isGamesMode) "Giochi 60 FPS" else "Film FHD 30 FPS"
-        updateUiState("Avvio $modeLabel (${targetW}x${targetH}) su :$selectedPort...")
+        updateUiState("Avvio $modeLabel · Stanza $roomCode...")
     }
 
     private fun stopCastService() {
@@ -394,39 +358,36 @@ class MainActivity : AppCompatActivity() {
         binding.tvStatus.text = status
         binding.btnToggleCast.text = if (isCasting) "Ferma Trasmissione" else "Avvia Trasmissione"
         binding.rgPreset.isEnabled = !isCasting
-        binding.spinnerIp.isEnabled = !isCasting
-        binding.etManualPort.isEnabled = !isCasting
-        binding.cbOnlineRelay.isEnabled = !isCasting
         binding.etRelayUrl.isEnabled = !isCasting
         binding.etRoomCode.isEnabled = !isCasting
+        binding.btnNewRoom.isEnabled = !isCasting
     }
 
-    private fun getScreenMetrics(): Triple<Int, Int, Int> {
+    private fun getScreenDimensions(): Pair<Int, Int> {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val bounds = wm.currentWindowMetrics.bounds
-            val density = resources.configuration.densityDpi
-            Triple(bounds.width(), bounds.height(), density)
+            bounds.width() to bounds.height()
         } else {
             val dm = DisplayMetrics()
             @Suppress("DEPRECATION")
             wm.defaultDisplay.getRealMetrics(dm)
-            Triple(dm.widthPixels, dm.heightPixels, dm.densityDpi)
+            dm.widthPixels to dm.heightPixels
         }
     }
 
     private fun scaleToMaxSide(w: Int, h: Int, maxSide: Int, bitrate: Int): Triple<Int, Int, Int> {
         val currentMax = maxOf(w, h)
         if (currentMax <= maxSide) {
-            return Triple(even(w), even(h), bitrate)
+            return Triple(align16(w), align16(h), bitrate)
         }
         val ratio = maxSide.toDouble() / currentMax.toDouble()
-        val newW = even((w * ratio).roundToInt())
-        val newH = even((h * ratio).roundToInt())
+        val newW = align16((w * ratio).roundToInt())
+        val newH = align16((h * ratio).roundToInt())
         return Triple(newW, newH, bitrate)
     }
 
-    private fun even(value: Int): Int {
+    private fun align16(value: Int): Int {
         val aligned = (value / 16) * 16
         return if (aligned >= 64) aligned else if (value % 2 == 0) value else value - 1
     }

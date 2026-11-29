@@ -31,6 +31,7 @@ import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 class WebRtcCaster(
@@ -41,10 +42,20 @@ class WebRtcCaster(
     private val fps: Int,
     private val bitrateBps: Int,
     private val isGamesMode: Boolean,
-    private val sendSignaling: (JSONObject) -> Unit,
+    private val sendToPeer: (peerId: String, JSONObject) -> Unit,
     private val onStateChanged: (String) -> Unit,
     private val onProjectionStopped: () -> Unit
 ) {
+
+    private class PeerSession(
+        val peerId: String,
+        val pc: PeerConnection,
+        val videoSender: RtpSender?
+    ) {
+        @Volatile
+        var remoteDescriptionSet = false
+        val pendingRemoteCandidates = mutableListOf<IceCandidate>()
+    }
 
     private var eglBase: EglBase? = null
     private var factory: PeerConnectionFactory? = null
@@ -54,8 +65,7 @@ class WebRtcCaster(
     private var videoTrack: VideoTrack? = null
     private var audioSource: AudioSource? = null
     private var audioTrack: AudioTrack? = null
-    private var peerConnection: PeerConnection? = null
-    private var videoSender: RtpSender? = null
+    private val peers = ConcurrentHashMap<String, PeerSession>()
 
     private var internalAudioRecord: AudioRecord? = null
     private var audioThread: Thread? = null
@@ -65,10 +75,6 @@ class WebRtcCaster(
     private var ringReadPos = 0
     private var ringAvailable = 0
     private val ringLock = Any()
-
-    private var lastOfferRequestMs = 0L
-    private var remoteDescriptionSet = false
-    private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
 
     private val iceServers = listOf(
         PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
@@ -113,7 +119,6 @@ class WebRtcCaster(
             }
             .createAudioDeviceModule()
 
-        // Passing null EglContext disables fragile Hardware TextureBuffer encoding and uses universal I420 ByteBuffer + SW fallback
         val encoderFactory = DefaultVideoEncoderFactory(null, true, false)
         val decoderFactory = DefaultVideoDecoderFactory(egl.eglBaseContext)
 
@@ -129,7 +134,7 @@ class WebRtcCaster(
             resultData,
             object : MediaProjection.Callback() {
                 override fun onStop() {
-                    onStateChanged("Cattura schermo interrotta dal sistema")
+                    onStateChanged("Cattura schermo interrotta")
                     onProjectionStopped()
                 }
             }
@@ -272,23 +277,12 @@ class WebRtcCaster(
         target.rewind()
     }
 
-    @Synchronized
-    fun createOfferForPeer() {
-        val now = System.currentTimeMillis()
-        if (now - lastOfferRequestMs < 600L) return
-        lastOfferRequestMs = now
-
+    fun connectPeer(peerId: String) {
         val pcf = factory ?: return
         val vTrack = videoTrack ?: return
         val aTrack = audioTrack ?: return
 
-        try {
-            peerConnection?.close()
-            peerConnection?.dispose()
-        } catch (_: Exception) {}
-        peerConnection = null
-        remoteDescriptionSet = false
-        pendingRemoteCandidates.clear()
+        removePeer(peerId)
 
         val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
@@ -303,11 +297,13 @@ class WebRtcCaster(
                 when (newState) {
                     PeerConnection.IceConnectionState.CONNECTED,
                     PeerConnection.IceConnectionState.COMPLETED ->
-                        onStateChanged("Connesso WebRTC (${width}x${height})")
+                        onStateChanged("Connesso online (${peers.size} viewer · ${width}x${height})")
+                    PeerConnection.IceConnectionState.FAILED -> {
+                        onStateChanged("Rinegoziazione P2P in corso...")
+                        createOfferInternal(peerId, iceRestart = true)
+                    }
                     PeerConnection.IceConnectionState.DISCONNECTED ->
-                        onStateChanged("Ricevitore disconnesso, in attesa...")
-                    PeerConnection.IceConnectionState.FAILED ->
-                        onStateChanged("Connessione P2P fallita")
+                        onStateChanged("Viewer disconnesso, in attesa...")
                     else -> {}
                 }
             }
@@ -323,7 +319,7 @@ class WebRtcCaster(
                     put("sdpMLineIndex", candidate.sdpMLineIndex)
                     put("candidate", candidate.sdp)
                 }
-                sendSignaling(json)
+                sendToPeer(peerId, json)
             }
 
             override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}
@@ -334,21 +330,31 @@ class WebRtcCaster(
             override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {}
         }) ?: return
 
-        peerConnection = pc
-        videoSender = pc.addTrack(vTrack, listOf("SCREEN_STREAM"))
+        val sender = pc.addTrack(vTrack, listOf("SCREEN_STREAM"))
         pc.addTrack(aTrack, listOf("SCREEN_STREAM"))
+        peers[peerId] = PeerSession(peerId, pc, sender)
 
-        pc.createOffer(object : SdpObserver {
+        createOfferInternal(peerId, iceRestart = false)
+    }
+
+    private fun createOfferInternal(peerId: String, iceRestart: Boolean) {
+        val session = peers[peerId] ?: return
+        val constraints = MediaConstraints().apply {
+            if (iceRestart) {
+                mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+            }
+        }
+        session.pc.createOffer(object : SdpObserver {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 if (desc == null) return
-                pc.setLocalDescription(object : SdpObserver {
+                session.pc.setLocalDescription(object : SdpObserver {
                     override fun onCreateSuccess(p0: SessionDescription?) {}
                     override fun onSetSuccess() {
                         val json = JSONObject().apply {
                             put("type", "offer")
                             put("sdp", desc.description)
                         }
-                        sendSignaling(json)
+                        sendToPeer(peerId, json)
                     }
                     override fun onCreateFailure(err: String?) {}
                     override fun onSetFailure(err: String?) {}
@@ -358,11 +364,11 @@ class WebRtcCaster(
             override fun onSetSuccess() {}
             override fun onCreateFailure(error: String?) {}
             override fun onSetFailure(error: String?) {}
-        }, MediaConstraints())
+        }, constraints)
     }
 
-    private fun configureBitrate() {
-        val sender = videoSender ?: return
+    private fun configureBitrate(session: PeerSession) {
+        val sender = session.videoSender ?: return
         try {
             val params = sender.parameters
             params.degradationPreference = if (isGamesMode) {
@@ -378,35 +384,46 @@ class WebRtcCaster(
         } catch (_: Exception) {}
     }
 
-    @Synchronized
-    fun setRemoteAnswer(sdp: String) {
-        val pc = peerConnection ?: return
+    fun setRemoteAnswer(peerId: String, sdp: String) {
+        val session = peers[peerId] ?: return
         val desc = SessionDescription(SessionDescription.Type.ANSWER, sdp)
-        pc.setRemoteDescription(object : SdpObserver {
+        session.pc.setRemoteDescription(object : SdpObserver {
             override fun onCreateSuccess(p0: SessionDescription?) {}
             override fun onSetSuccess() {
-                synchronized(this@WebRtcCaster) {
-                    remoteDescriptionSet = true
-                    for (cand in pendingRemoteCandidates) {
-                        pc.addIceCandidate(cand)
+                synchronized(session) {
+                    session.remoteDescriptionSet = true
+                    for (cand in session.pendingRemoteCandidates) {
+                        session.pc.addIceCandidate(cand)
                     }
-                    pendingRemoteCandidates.clear()
+                    session.pendingRemoteCandidates.clear()
                 }
-                configureBitrate()
+                configureBitrate(session)
             }
             override fun onCreateFailure(err: String?) {}
             override fun onSetFailure(err: String?) {}
         }, desc)
     }
 
-    @Synchronized
-    fun addRemoteCandidate(sdpMid: String?, sdpMLineIndex: Int, candidate: String) {
-        val pc = peerConnection ?: return
+    fun addRemoteCandidate(peerId: String, sdpMid: String?, sdpMLineIndex: Int, candidate: String) {
+        val session = peers[peerId] ?: return
         val ice = IceCandidate(sdpMid ?: "0", sdpMLineIndex, candidate)
-        if (remoteDescriptionSet) {
-            pc.addIceCandidate(ice)
-        } else {
-            pendingRemoteCandidates.add(ice)
+        synchronized(session) {
+            if (session.remoteDescriptionSet) {
+                session.pc.addIceCandidate(ice)
+            } else {
+                session.pendingRemoteCandidates.add(ice)
+            }
+        }
+    }
+
+    fun removePeer(peerId: String) {
+        val old = peers.remove(peerId) ?: return
+        try {
+            old.pc.close()
+            old.pc.dispose()
+        } catch (_: Exception) {}
+        if (peers.isEmpty()) {
+            onStateChanged("In attesa di connessione nella stanza...")
         }
     }
 
@@ -431,6 +448,10 @@ class WebRtcCaster(
             internalAudioRecord?.release()
         } catch (_: Exception) {}
         internalAudioRecord = null
+
+        for (peerId in peers.keys.toList()) {
+            removePeer(peerId)
+        }
 
         try {
             videoCapturer?.stopCapture()
@@ -464,12 +485,6 @@ class WebRtcCaster(
             audioSource?.dispose()
         } catch (_: Exception) {}
         audioSource = null
-
-        try {
-            peerConnection?.close()
-            peerConnection?.dispose()
-        } catch (_: Exception) {}
-        peerConnection = null
 
         try {
             factory?.dispose()

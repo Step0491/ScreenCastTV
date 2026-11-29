@@ -87,12 +87,23 @@
         .card button:hover {
             background: #0369A1;
         }
+        #waitOverlay {
+            position: fixed;
+            inset: 0;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            background: #0B0F15;
+            color: #94A3B8;
+            font-size: 15px;
+            z-index: 15;
+        }
         #audioHint {
             position: fixed;
             bottom: 20px;
             left: 50%;
             transform: translateX(-50%);
-            background: rgba(22, 27, 36, 0.9);
+            background: rgba(22, 27, 36, 0.92);
             border: 1px solid #2F3B52;
             color: #F8FAFC;
             padding: 10px 18px;
@@ -107,15 +118,16 @@
 <body>
 <div id="roomGate">
     <div class="card">
-        <h1>ScreenCast TV</h1>
+        <h1>ScreenCast</h1>
         <p>Inserisci il codice stanza mostrato nell'app sullo smartphone</p>
         <input id="roomInput" type="text" placeholder="es. 4821" autocomplete="off" />
         <button id="joinBtn" type="button">Connetti alla Stanza</button>
     </div>
 </div>
 
+<div id="waitOverlay">In attesa dello stream dalla stanza...</div>
 <video id="remoteVideo" autoplay playsinline></video>
-<div id="audioHint">Tocca o clicca per attivare l'audio</div>
+<div id="audioHint">Clicca qui per attivare l'audio</div>
 
 <script>
     (function () {
@@ -123,6 +135,7 @@
         var roomGate = document.getElementById('roomGate');
         var roomInput = document.getElementById('roomInput');
         var joinBtn = document.getElementById('joinBtn');
+        var waitOverlay = document.getElementById('waitOverlay');
         var audioHint = document.getElementById('audioHint');
 
         var iceServers = [
@@ -155,8 +168,7 @@
         var pc = null;
         var pendingCandidates = [];
         var activeRoom = '';
-        var isRelayHost = (window.location.protocol === 'https:' ||
-            window.location.hostname.indexOf('onrender.com') !== -1);
+        var myPeerId = '';
 
         function getQueryParam(name) {
             var match = new RegExp('[?&]' + name + '=([^&#]*)').exec(window.location.search);
@@ -164,14 +176,8 @@
         }
 
         function buildWsUrl() {
-            if (activeRoom) {
-                var wsProto = (window.location.protocol === 'https:') ? 'wss://' : 'ws://';
-                return wsProto + window.location.host + '/ws?room=' + encodeURIComponent(activeRoom) + '&role=viewer';
-            }
-            var host = window.location.hostname || '192.168.43.1';
-            var httpPort = parseInt(window.location.port || '8080', 10);
-            var wsPort = httpPort + 1;
-            return 'ws://' + host + ':' + wsPort;
+            var wsProto = (window.location.protocol === 'https:') ? 'wss://' : 'ws://';
+            return wsProto + window.location.host + '/ws?room=' + encodeURIComponent(activeRoom) + '&role=viewer';
         }
 
         function closePeer(clearQueue) {
@@ -182,6 +188,8 @@
             if (clearQueue) {
                 pendingCandidates = [];
             }
+            videoEl.srcObject = null;
+            videoEl.style.display = 'none';
         }
 
         function unlockAudio() {
@@ -196,6 +204,12 @@
         document.addEventListener('keydown', unlockAudio);
         document.addEventListener('touchstart', unlockAudio);
 
+        videoEl.addEventListener('playing', function () {
+            if (videoEl.videoWidth > 0) {
+                waitOverlay.style.display = 'none';
+            }
+        });
+
         function handleOffer(sdp) {
             closePeer(false);
             var PeerConn = window.RTCPeerConnection || window.webkitRTCPeerConnection;
@@ -207,12 +221,13 @@
                 if (!pc) return;
                 if (pc.iceConnectionState === 'failed') {
                     if (ws && ws.readyState === 1) {
-                        ws.send(JSON.stringify({ type: 'peer_ready' }));
+                        ws.send(JSON.stringify({ type: 'renegotiate' }));
                     }
                 }
             };
 
             pc.ontrack = function (event) {
+                waitOverlay.style.display = 'none';
                 videoEl.style.display = 'block';
                 var incomingStream = (event.streams && event.streams[0]) ? event.streams[0] : null;
                 if (incomingStream) {
@@ -237,6 +252,7 @@
                 if (event.candidate && ws && ws.readyState === 1) {
                     ws.send(JSON.stringify({
                         type: 'candidate',
+                        peerId: myPeerId,
                         sdpMid: event.candidate.sdpMid,
                         sdpMLineIndex: event.candidate.sdpMLineIndex,
                         candidate: event.candidate.candidate
@@ -261,6 +277,7 @@
                     if (ws && ws.readyState === 1) {
                         ws.send(JSON.stringify({
                             type: 'answer',
+                            peerId: myPeerId,
                             sdp: answer.sdp
                         }));
                     }
@@ -270,16 +287,10 @@
 
         function connectSignaling() {
             roomGate.style.display = 'none';
-            videoEl.style.display = 'block';
+            waitOverlay.style.display = 'flex';
+            waitOverlay.textContent = 'Connessione alla stanza ' + activeRoom + '...';
 
-            var wsUrl = buildWsUrl();
-            ws = new WebSocket(wsUrl);
-
-            ws.onopen = function () {
-                if (!activeRoom) {
-                    ws.send(JSON.stringify({ type: 'peer_ready' }));
-                }
-            };
+            ws = new WebSocket(buildWsUrl());
 
             ws.onmessage = function (event) {
                 if (typeof event.data !== 'string') return;
@@ -290,7 +301,18 @@
                     return;
                 }
 
-                if (msg.type === 'offer' && msg.sdp) {
+                if (msg.type === 'welcome') {
+                    myPeerId = msg.peerId || '';
+                    waitOverlay.textContent = msg.hostOnline
+                        ? 'Avvio stream dalla stanza ' + activeRoom + '...'
+                        : 'Stanza ' + activeRoom + ' · In attesa dello smartphone...';
+                } else if (msg.type === 'host_online') {
+                    waitOverlay.textContent = 'Smartphone connesso, avvio stream...';
+                } else if (msg.type === 'host_offline') {
+                    closePeer(true);
+                    waitOverlay.style.display = 'flex';
+                    waitOverlay.textContent = 'Trasmissione terminata. In attesa...';
+                } else if (msg.type === 'offer' && msg.sdp) {
                     handleOffer(msg.sdp);
                 } else if (msg.type === 'candidate' && msg.candidate) {
                     var cand = new RTCIceCandidate({
@@ -308,6 +330,8 @@
 
             ws.onclose = function () {
                 closePeer(true);
+                waitOverlay.style.display = 'flex';
+                waitOverlay.textContent = 'Riconnessione alla stanza ' + activeRoom + '...';
                 setTimeout(connectSignaling, 1500);
             };
         }
@@ -328,7 +352,7 @@
         });
 
         activeRoom = getQueryParam('room');
-        if (isRelayHost && !activeRoom) {
+        if (!activeRoom) {
             roomGate.style.display = 'flex';
             roomInput.focus();
         } else {

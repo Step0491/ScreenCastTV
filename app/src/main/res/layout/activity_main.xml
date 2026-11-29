@@ -14,7 +14,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="ScreenCast TV"
+            android:text="ScreenCast Online"
             android:textColor="#F8FAFC"
             android:textSize="26sp"
             android:textStyle="bold" />
@@ -28,7 +28,7 @@
             android:textColor="#64748B"
             android:textSize="12sp" />
 
-        <!-- Card Indirizzo -->
+        <!-- Card Stanza Online -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -40,7 +40,7 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="INDIRIZZO DI TRASMISSIONE"
+                android:text="LINK DI VISIONE ONLINE"
                 android:textColor="#94A3B8"
                 android:textSize="11sp"
                 android:textStyle="bold" />
@@ -50,105 +50,99 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="http://192.168.43.1:8080"
+                android:text="https://screencasttv.onrender.com/?room=4821"
                 android:textColor="#38BDF8"
                 android:textIsSelectable="true"
-                android:textSize="20sp"
+                android:textSize="16sp"
                 android:textStyle="bold" />
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:gravity="center_vertical"
+                android:layout_marginTop="10dp"
                 android:orientation="horizontal">
 
-                <Spinner
-                    android:id="@+id/spinnerIp"
+                <Button
+                    android:id="@+id/btnCopyLink"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
                     android:layout_width="0dp"
-                    android:layout_height="44dp"
-                    android:layout_weight="1.9"
-                    android:background="@drawable/bg_input"
-                    android:paddingHorizontal="8dp" />
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:text="Copia Link"
+                    android:textColor="#38BDF8"
+                    android:textSize="12sp" />
 
-                <EditText
-                    android:id="@+id/etManualPort"
+                <Button
+                    android:id="@+id/btnShareLink"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
                     android:layout_width="0dp"
-                    android:layout_height="44dp"
+                    android:layout_height="40dp"
                     android:layout_marginStart="8dp"
-                    android:layout_weight="0.8"
-                    android:background="@drawable/bg_input"
-                    android:hint="Porta"
-                    android:inputType="number"
-                    android:paddingHorizontal="12dp"
-                    android:singleLine="true"
-                    android:text="8080"
-                    android:textColor="#F1F5F9"
-                    android:textColorHint="#64748B"
-                    android:textSize="14sp" />
+                    android:layout_weight="1"
+                    android:text="Condividi"
+                    android:textColor="#38BDF8"
+                    android:textSize="12sp" />
             </LinearLayout>
-
-            <Button
-                android:id="@+id/btnRefreshIp"
-                style="@style/Widget.MaterialComponents.Button.TextButton"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="Aggiorna Lista IP"
-                android:textColor="#38BDF8"
-                android:textSize="13sp" />
 
             <View
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
-                android:layout_marginVertical="8dp"
+                android:layout_marginVertical="12dp"
                 android:background="#263042" />
 
-            <CheckBox
-                android:id="@+id/cbOnlineRelay"
+            <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Trasmetti Online Ovunque (Relay 4G/5G/Router)"
-                android:textColor="#E2E8F0"
-                android:textSize="13sp" />
+                android:text="CODICE STANZA &amp; SERVER"
+                android:textColor="#94A3B8"
+                android:textSize="11sp"
+                android:textStyle="bold" />
 
             <LinearLayout
-                android:id="@+id/layoutRelayFields"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:orientation="horizontal"
-                android:visibility="gone">
-
-                <EditText
-                    android:id="@+id/etRelayUrl"
-                    android:layout_width="0dp"
-                    android:layout_height="44dp"
-                    android:layout_weight="2"
-                    android:background="@drawable/bg_input"
-                    android:hint="https://tuo-relay.onrender.com"
-                    android:inputType="textUri"
-                    android:paddingHorizontal="12dp"
-                    android:singleLine="true"
-                    android:textColor="#F1F5F9"
-                    android:textColorHint="#64748B"
-                    android:textSize="13sp" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
                 <EditText
                     android:id="@+id/etRoomCode"
                     android:layout_width="0dp"
                     android:layout_height="44dp"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="0.8"
+                    android:layout_weight="1.3"
                     android:background="@drawable/bg_input"
-                    android:hint="Stanza"
+                    android:hint="Codice stanza"
                     android:inputType="text"
-                    android:paddingHorizontal="10dp"
+                    android:paddingHorizontal="12dp"
                     android:singleLine="true"
                     android:textColor="#F1F5F9"
                     android:textColorHint="#64748B"
+                    android:textSize="15sp" />
+
+                <Button
+                    android:id="@+id/btnNewRoom"
+                    style="@style/Widget.MaterialComponents.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="44dp"
+                    android:layout_marginStart="6dp"
+                    android:text="Nuova"
+                    android:textColor="#38BDF8"
                     android:textSize="13sp" />
             </LinearLayout>
+
+            <EditText
+                android:id="@+id/etRelayUrl"
+                android:layout_width="match_parent"
+                android:layout_height="42dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_input"
+                android:hint="https://screencasttv.onrender.com"
+                android:inputType="textUri"
+                android:paddingHorizontal="12dp"
+                android:singleLine="true"
+                android:textColor="#94A3B8"
+                android:textColorHint="#64748B"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <!-- Card Modalità (Solo Giochi o Film) -->
@@ -163,7 +157,7 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="MODALITÀ STREAMING (ADATTAMENTO AUTOMATICO)"
+                android:text="PROFILO STREAMING WEBRTC"
                 android:textColor="#94A3B8"
                 android:textSize="11sp"
                 android:textStyle="bold" />
@@ -180,7 +174,7 @@
                     android:layout_height="wrap_content"
                     android:checked="true"
                     android:paddingVertical="6dp"
-                    android:text="Giochi (60 FPS · WebRTC UDP · Audio Interno)"
+                    android:text="Giochi (60 FPS · Bassa Latenza · Audio Stereo)"
                     android:textColor="#F1F5F9"
                     android:textSize="15sp" />
 
@@ -198,7 +192,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="Trasmissione P2P WebRTC (UDP + STUN + TURN fallback) con audio stereo sincronizzato."
+                android:text="Puoi scegliere Schermo Intero o Singola App al momento dell'avvio. Trasmissione UDP P2P con STUN/TURN."
                 android:textColor="#64748B"
                 android:textSize="12sp" />
         </LinearLayout>

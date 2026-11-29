@@ -19,7 +19,6 @@ import android.view.Display
 import android.view.Surface
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import org.json.JSONObject
 
 class ScreenCastService : Service() {
 
@@ -28,26 +27,20 @@ class ScreenCastService : Service() {
         const val ACTION_STOP = "com.screencast.tv.STOP"
         const val ACTION_STATUS_BROADCAST = "com.screencast.tv.STATUS"
 
-        const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         const val EXTRA_WIDTH = "width"
         const val EXTRA_HEIGHT = "height"
-        const val EXTRA_DENSITY = "density"
         const val EXTRA_FPS = "fps"
         const val EXTRA_BITRATE = "bitrate"
-        const val EXTRA_MODE = "mode"
-        const val EXTRA_HTTP_PORT = "http_port"
-        const val EXTRA_DISPLAY_IP = "display_ip"
         const val EXTRA_RELAY_URL = "relay_url"
         const val EXTRA_ROOM_CODE = "room_code"
         const val EXTRA_STATUS_TEXT = "status_text"
         const val EXTRA_IS_RUNNING = "is_running"
 
-        private const val CHANNEL_ID = "screencast_tv_channel"
+        private const val CHANNEL_ID = "screencast_online_channel"
         private const val NOTIFICATION_ID = 1001
     }
 
-    private var webServer: CastWebServer? = null
     private var relayClient: RelayClient? = null
     private var webRtcCaster: WebRtcCaster? = null
     private var displayManager: DisplayManager? = null
@@ -59,10 +52,8 @@ class ScreenCastService : Service() {
     private var lastIsLandscape: Boolean = false
 
     private var targetFps: Int = 60
-    private var targetBitrate: Int = 4_000_000
-    private var httpPort: Int = 8080
-    private var displayIp: String = "192.168.43.1"
-    private var relayUrl: String = ""
+    private var targetBitrate: Int = 2_500_000
+    private var relayUrl: String = "https://screencasttv.onrender.com"
     private var roomCode: String = ""
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -76,8 +67,6 @@ class ScreenCastService : Service() {
                 lastIsLandscape = isLandscape
                 updateDimensionsForOrientation(isLandscape)
                 webRtcCaster?.changeOrientation(currentWidth, currentHeight)
-                val orientLabel = if (isLandscape) "Orizzontale" else "Verticale"
-                emitStatus("Orientamento $orientLabel (${currentWidth}x${currentHeight})", true)
             }
         }
     }
@@ -93,11 +82,10 @@ class ScreenCastService : Service() {
             }
 
             ACTION_START -> {
-                httpPort = intent.getIntExtra(EXTRA_HTTP_PORT, 8080).coerceIn(1024, 65534)
-                displayIp = intent.getStringExtra(EXTRA_DISPLAY_IP)
-                    ?.takeIf { it.isNotBlank() }
-                    ?: NetworkUtils.getLocalIpAddress()
-                relayUrl = intent.getStringExtra(EXTRA_RELAY_URL)?.trim().orEmpty()
+                relayUrl = intent.getStringExtra(EXTRA_RELAY_URL)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: "https://screencasttv.onrender.com"
                 roomCode = intent.getStringExtra(EXTRA_ROOM_CODE)?.trim().orEmpty()
 
                 val reqW = intent.getIntExtra(EXTRA_WIDTH, 720)
@@ -105,19 +93,19 @@ class ScreenCastService : Service() {
                 shortSide = minOf(reqW, reqH)
                 longSide = maxOf(reqW, reqH)
                 targetFps = intent.getIntExtra(EXTRA_FPS, 60)
-                targetBitrate = intent.getIntExtra(EXTRA_BITRATE, 4_000_000)
+                targetBitrate = intent.getIntExtra(EXTRA_BITRATE, 2_500_000)
 
                 @Suppress("DEPRECATION")
                 val resultData: Intent? = intent.getParcelableExtra(EXTRA_RESULT_DATA)
 
                 startForegroundNotification()
-                if (resultData == null) {
-                    emitStatus("Errore permessi cattura schermo", false)
+                if (resultData == null || roomCode.isEmpty()) {
+                    emitStatus("Errore avvio: permessi o codice stanza mancanti", false)
                     stopSelf()
                     return START_NOT_STICKY
                 }
 
-                startWebRtcAndSignaling(resultData)
+                startOnlineStream(resultData)
             }
         }
         return START_NOT_STICKY
@@ -144,7 +132,7 @@ class ScreenCastService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Trasmissione Schermo WebRTC",
+                "ScreenCast Online",
                 NotificationManager.IMPORTANCE_LOW
             )
             manager.createNotificationChannel(channel)
@@ -164,15 +152,10 @@ class ScreenCastService : Service() {
             PendingIntent.FLAG_IMMUTABLE
         )
 
-        val contentText = if (relayUrl.isNotEmpty() && roomCode.isNotEmpty()) {
-            "Online: ${RelayClient.buildViewerUrl(relayUrl, roomCode)}"
-        } else {
-            "Apri http://$displayIp:$httpPort sul ricevitore"
-        }
-
+        val viewerUrl = RelayClient.buildViewerUrl(relayUrl, roomCode)
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("ScreenCast WebRTC attivo")
-            .setContentText(contentText)
+            .setContentTitle("ScreenCast Online attivo (Stanza $roomCode)")
+            .setContentText(viewerUrl)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentIntent(openAppIntent)
             .addAction(android.R.drawable.ic_media_pause, "Ferma", stopIntent)
@@ -200,7 +183,7 @@ class ScreenCastService : Service() {
         }
     }
 
-    private fun startWebRtcAndSignaling(resultData: Intent) {
+    private fun startOnlineStream(resultData: Intent) {
         stopCasting()
 
         val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
@@ -208,11 +191,6 @@ class ScreenCastService : Service() {
         lastIsLandscape = isDeviceLandscape()
         updateDimensionsForOrientation(lastIsLandscape)
         dm.registerDisplayListener(displayListener, mainHandler)
-
-        val sendSignaling: (JSONObject) -> Unit = { json ->
-            webServer?.sendSignalingMessage(json)
-            relayClient?.sendSignalingMessage(json)
-        }
 
         val caster = WebRtcCaster(
             context = applicationContext,
@@ -222,7 +200,9 @@ class ScreenCastService : Service() {
             fps = targetFps,
             bitrateBps = targetBitrate,
             isGamesMode = targetFps >= 50,
-            sendSignaling = sendSignaling,
+            sendToPeer = { peerId, json ->
+                relayClient?.sendToPeer(peerId, json)
+            },
             onStateChanged = { msg -> emitStatus(msg, true) },
             onProjectionStopped = {
                 stopCasting()
@@ -236,53 +216,27 @@ class ScreenCastService : Service() {
             PackageManager.PERMISSION_GRANTED
         caster.start(enableInternalAudio = hasAudioPerm)
 
-        val server = CastWebServer(
-            context = applicationContext,
-            httpPort = httpPort,
-            wsPort = httpPort + 1,
-            listener = object : CastWebServer.Listener {
-                override fun onPeerReady() {
-                    webRtcCaster?.createOfferForPeer()
-                }
-
-                override fun onWebRtcAnswer(sdp: String) {
-                    webRtcCaster?.setRemoteAnswer(sdp)
-                }
-
-                override fun onWebRtcCandidate(sdpMid: String?, sdpMLineIndex: Int, candidate: String) {
-                    webRtcCaster?.addRemoteCandidate(sdpMid, sdpMLineIndex, candidate)
-                }
-
-                override fun onPeerDisconnected() {
-                    emitStatus("In attesa di connessione su http://$displayIp:$httpPort", true)
-                }
-            }
-        )
-        webServer = server
-        server.start()
-
-        if (relayUrl.isNotEmpty() && roomCode.isNotEmpty()) {
-            relayClient = RelayClient(
-                relayBaseUrl = relayUrl,
-                roomCode = roomCode,
-                onConnected = {
-                    val viewerUrl = RelayClient.buildViewerUrl(relayUrl, roomCode)
-                    emitStatus("Signaling Online pronto: $viewerUrl", true)
-                },
-                onPeerReady = {
-                    webRtcCaster?.createOfferForPeer()
-                },
-                onWebRtcAnswer = { sdp ->
-                    webRtcCaster?.setRemoteAnswer(sdp)
-                },
-                onWebRtcCandidate = { sdpMid, sdpMLineIndex, candidate ->
-                    webRtcCaster?.addRemoteCandidate(sdpMid, sdpMLineIndex, candidate)
-                },
-                onStatusMessage = { msg -> emitStatus(msg, true) }
-            ).apply { start() }
-        } else {
-            emitStatus("WebRTC pronto. Apri http://$displayIp:$httpPort sul ricevitore", true)
-        }
+        relayClient = RelayClient(
+            relayBaseUrl = relayUrl,
+            roomCode = roomCode,
+            onConnected = {
+                val viewerUrl = RelayClient.buildViewerUrl(relayUrl, roomCode)
+                emitStatus("Online pronto · Stanza $roomCode ($viewerUrl)", true)
+            },
+            onPeerJoined = { peerId ->
+                webRtcCaster?.connectPeer(peerId)
+            },
+            onPeerLeft = { peerId ->
+                webRtcCaster?.removePeer(peerId)
+            },
+            onWebRtcAnswer = { peerId, sdp ->
+                webRtcCaster?.setRemoteAnswer(peerId, sdp)
+            },
+            onWebRtcCandidate = { peerId, sdpMid, sdpMLineIndex, candidate ->
+                webRtcCaster?.addRemoteCandidate(peerId, sdpMid, sdpMLineIndex, candidate)
+            },
+            onStatusMessage = { msg -> emitStatus(msg, true) }
+        ).apply { start() }
     }
 
     @Synchronized
@@ -291,9 +245,6 @@ class ScreenCastService : Service() {
             displayManager?.unregisterDisplayListener(displayListener)
         } catch (_: Exception) {}
         displayManager = null
-
-        webServer?.stop()
-        webServer = null
 
         relayClient?.stop()
         relayClient = null

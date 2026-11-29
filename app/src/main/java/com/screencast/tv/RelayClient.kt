@@ -14,9 +14,10 @@ class RelayClient(
     private val relayBaseUrl: String,
     private val roomCode: String,
     private val onConnected: () -> Unit,
-    private val onPeerReady: () -> Unit,
-    private val onWebRtcAnswer: (String) -> Unit,
-    private val onWebRtcCandidate: (String?, Int, String) -> Unit,
+    private val onPeerJoined: (peerId: String) -> Unit,
+    private val onPeerLeft: (peerId: String) -> Unit,
+    private val onWebRtcAnswer: (peerId: String, sdp: String) -> Unit,
+    private val onWebRtcCandidate: (peerId: String, sdpMid: String?, sdpMLineIndex: Int, candidate: String) -> Unit,
     private val onStatusMessage: (String) -> Unit
 ) {
 
@@ -51,7 +52,7 @@ class RelayClient(
     }
 
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
@@ -72,41 +73,43 @@ class RelayClient(
             val url = buildWsUri(relayBaseUrl, roomCode).toString()
             val request = Request.Builder().url(url).build()
             webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
-                override fun onOpen(ws: WebSocket, response: Response) {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
                     onConnected()
                 }
 
-                override fun onMessage(ws: WebSocket, text: String) {
+                override fun onMessage(webSocket: WebSocket, text: String) {
                     try {
                         val json = JSONObject(text)
+                        val peerId = json.optString("peerId", "default")
                         when (json.optString("type")) {
-                            "peer_ready" -> onPeerReady()
+                            "peer_joined" -> onPeerJoined(peerId)
+                            "peer_left" -> onPeerLeft(peerId)
                             "answer" -> {
                                 val sdp = json.optString("sdp")
-                                if (sdp.isNotEmpty()) onWebRtcAnswer(sdp)
+                                if (sdp.isNotEmpty()) onWebRtcAnswer(peerId, sdp)
                             }
                             "candidate" -> {
                                 val sdpMid = json.optString("sdpMid", "0")
                                 val sdpMLineIndex = json.optInt("sdpMLineIndex", 0)
                                 val candidate = json.optString("candidate")
                                 if (candidate.isNotEmpty()) {
-                                    onWebRtcCandidate(sdpMid, sdpMLineIndex, candidate)
+                                    onWebRtcCandidate(peerId, sdpMid, sdpMLineIndex, candidate)
                                 }
                             }
                         }
                     } catch (_: Exception) {}
                 }
 
-                override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                    scheduleReconnect("Relay chiuso, riconnessione...")
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    scheduleReconnect("Server disconnesso, riconnessione...")
                 }
 
-                override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                    scheduleReconnect("Relay in attesa (${t.message ?: "risveglio server"})...")
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    scheduleReconnect("Connessione al server in corso...")
                 }
             })
         } catch (e: Exception) {
-            onStatusMessage("URL Relay non valido: ${e.message}")
+            onStatusMessage("URL Server non valido: ${e.message}")
         }
     }
 
@@ -115,14 +118,15 @@ class RelayClient(
         onStatusMessage(msg)
         Thread {
             try {
-                Thread.sleep(2500)
+                Thread.sleep(2000)
                 if (running.get()) connect()
             } catch (_: Exception) {}
         }.start()
     }
 
-    fun sendSignalingMessage(json: JSONObject) {
+    fun sendToPeer(peerId: String, json: JSONObject) {
         try {
+            json.put("peerId", peerId)
             webSocket?.send(json.toString())
         } catch (_: Exception) {}
     }
