@@ -66,8 +66,9 @@ dependencies {
     // WebRTC (UDP + STUN + TURN + H.264/VP8 Hardware + Opus Audio)
     implementation("io.getstream:stream-webrtc-android:1.2.2")
 
-    // Lightweight embedded WebSocket server & client for signaling
+    // Lightweight embedded WebSocket server for local signaling + OkHttp for reliable wss:// online relay
     implementation("org.java-websocket:Java-WebSocket:1.5.6")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     testImplementation("junit:junit:4.13.2")
 }

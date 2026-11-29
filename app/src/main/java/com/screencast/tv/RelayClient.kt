@@ -1,9 +1,13 @@
 package com.screencast.tv
 
-import org.java_websocket.client.WebSocketClient
-import org.java_websocket.handshake.ServerHandshake
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.net.URI
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class RelayClient(
@@ -46,7 +50,15 @@ class RelayClient(
         }
     }
 
-    private var client: WebSocketClient? = null
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(15, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    @Volatile
+    private var webSocket: WebSocket? = null
     private val running = AtomicBoolean(false)
 
     fun start() {
@@ -57,16 +69,16 @@ class RelayClient(
     private fun connect() {
         if (!running.get()) return
         try {
-            val uri = buildWsUri(relayBaseUrl, roomCode)
-            val ws = object : WebSocketClient(uri) {
-                override fun onOpen(handshakedata: ServerHandshake?) {
+            val url = buildWsUri(relayBaseUrl, roomCode).toString()
+            val request = Request.Builder().url(url).build()
+            webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
+                override fun onOpen(ws: WebSocket, response: Response) {
                     onConnected()
                 }
 
-                override fun onMessage(message: String?) {
-                    if (message.isNullOrEmpty()) return
+                override fun onMessage(ws: WebSocket, text: String) {
                     try {
-                        val json = JSONObject(message)
+                        val json = JSONObject(text)
                         when (json.optString("type")) {
                             "peer_ready" -> onPeerReady()
                             "answer" -> {
@@ -85,43 +97,44 @@ class RelayClient(
                     } catch (_: Exception) {}
                 }
 
-                override fun onClose(code: Int, reason: String?, remote: Boolean) {
-                    if (running.get()) {
-                        onStatusMessage("Signaling Relay disconnesso, riconnessione...")
-                        Thread {
-                            try {
-                                Thread.sleep(2000)
-                                connect()
-                            } catch (_: Exception) {}
-                        }.start()
-                    }
+                override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                    scheduleReconnect("Relay chiuso, riconnessione...")
                 }
 
-                override fun onError(ex: Exception?) {
-                    onStatusMessage("Errore Signaling Relay: ${ex?.message ?: "connessione"}")
+                override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                    scheduleReconnect("Relay in attesa (${t.message ?: "risveglio server"})...")
                 }
-            }
-            ws.connectionLostTimeout = 15
-            client = ws
-            ws.connect()
+            })
         } catch (e: Exception) {
             onStatusMessage("URL Relay non valido: ${e.message}")
         }
     }
 
+    private fun scheduleReconnect(msg: String) {
+        if (!running.get()) return
+        onStatusMessage(msg)
+        Thread {
+            try {
+                Thread.sleep(2500)
+                if (running.get()) connect()
+            } catch (_: Exception) {}
+        }.start()
+    }
+
     fun sendSignalingMessage(json: JSONObject) {
-        val ws = client ?: return
-        if (!ws.isOpen) return
         try {
-            ws.send(json.toString())
+            webSocket?.send(json.toString())
         } catch (_: Exception) {}
     }
 
     fun stop() {
         running.set(false)
         try {
-            client?.close()
+            webSocket?.close(1000, "Stopped")
         } catch (_: Exception) {}
-        client = null
+        webSocket = null
+        try {
+            httpClient.dispatcher.executorService.shutdown()
+        } catch (_: Exception) {}
     }
 }

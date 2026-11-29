@@ -74,10 +74,9 @@ class ScreenCastService : Service() {
             val isLandscape = isDeviceLandscape()
             if (isLandscape != lastIsLandscape) {
                 lastIsLandscape = isLandscape
-                updateDimensionsForOrientation(isLandscape)
-                webRtcCaster?.changeOrientation(currentWidth, currentHeight)
+                // Do NOT call changeCaptureFormat on Android 14+ (recreating VirtualDisplay crashes MediaProjection)
                 val orientLabel = if (isLandscape) "Orizzontale" else "Verticale"
-                emitStatus("Orientamento $orientLabel (${currentWidth}x${currentHeight})", true)
+                emitStatus("Orientamento $orientLabel", true)
             }
         }
     }
