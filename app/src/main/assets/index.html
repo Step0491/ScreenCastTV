@@ -183,6 +183,31 @@
             nextAudioTime += audioBuffer.duration;
         }
 
+        function getQueryParam(name) {
+            var match = new RegExp('[?&]' + name + '=([^&#]*)').exec(window.location.search);
+            return match ? decodeURIComponent(match[1]) : '';
+        }
+
+        var relayRoom = getQueryParam('room');
+
+        function buildFrameUrl() {
+            var ts = new Date().getTime();
+            return relayRoom
+                ? ('/frame.jpg?room=' + encodeURIComponent(relayRoom) + '&t=' + ts)
+                : ('/frame.jpg?t=' + ts);
+        }
+
+        function buildWsUrl() {
+            if (relayRoom) {
+                var wsProto = (window.location.protocol === 'https:') ? 'wss://' : 'ws://';
+                return wsProto + window.location.host + '/ws?room=' + encodeURIComponent(relayRoom) + '&role=viewer';
+            }
+            var host = window.location.hostname || '192.168.43.1';
+            var httpPort = parseInt(window.location.port || '8080', 10);
+            var wsPort = httpPort + 1;
+            return 'ws://' + host + ':' + wsPort;
+        }
+
         // Low-RAM reusable Image loader for Vewd 4.9 / Vestel MB211
         function startFramePolling() {
             if (pollingActive) return;
@@ -195,7 +220,7 @@
                     pollingActive = false;
                     return;
                 }
-                loader.src = '/frame.jpg?t=' + (new Date().getTime());
+                loader.src = buildFrameUrl();
             }
 
             loader.onload = function () {
@@ -293,10 +318,7 @@
         }
 
         function startStream() {
-            var host = window.location.hostname || '192.168.43.1';
-            var httpPort = parseInt(window.location.port || '8080', 10);
-            var wsPort = httpPort + 1;
-            var wsUrl = 'ws://' + host + ':' + wsPort;
+            var wsUrl = buildWsUrl();
 
             if (isLegacyTvBrowser || !window.MediaSource || !window.WebSocket) {
                 switchToMjpeg();

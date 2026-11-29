@@ -108,6 +108,21 @@ class MainActivity : AppCompatActivity() {
             }
         }
         binding.etManualPort.addTextChangedListener(watcher)
+        binding.etRelayUrl.addTextChangedListener(watcher)
+        binding.etRoomCode.addTextChangedListener(watcher)
+
+        val prefs = getSharedPreferences("screencast_prefs", Context.MODE_PRIVATE)
+        binding.etRelayUrl.setText(prefs.getString("relay_url", ""))
+        val savedRoom = prefs.getString("room_code", "") ?: ""
+        binding.etRoomCode.setText(
+            savedRoom.ifEmpty { (1000..9999).random().toString() }
+        )
+
+        binding.cbOnlineRelay.setOnCheckedChangeListener { _, isChecked ->
+            binding.layoutRelayFields.visibility = if (isChecked) View.VISIBLE else View.GONE
+            updateUrlPreview()
+        }
+
         binding.spinnerIp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
                 updateUrlPreview()
@@ -127,9 +142,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateUrlPreview() {
-        val ip = getSelectedIp()
-        val port = getSelectedPort()
-        binding.tvUrl.text = "http://$ip:$port"
+        if (binding.cbOnlineRelay.isChecked) {
+            val relay = binding.etRelayUrl.text?.toString()?.trim().orEmpty()
+            val room = binding.etRoomCode.text?.toString()?.trim().orEmpty()
+            binding.tvUrl.text = if (relay.isNotEmpty() && room.isNotEmpty()) {
+                RelayClient.buildViewerUrl(relay, room)
+            } else {
+                "Inserisci URL Relay e Codice Stanza"
+            }
+        } else {
+            val ip = getSelectedIp()
+            val port = getSelectedPort()
+            binding.tvUrl.text = "http://$ip:$port"
+        }
     }
 
     override fun onResume() {
@@ -297,6 +322,17 @@ class MainActivity : AppCompatActivity() {
         }
         val fps = if (isGamesMode) 60 else 30
 
+        val relayEnabled = binding.cbOnlineRelay.isChecked
+        val relayUrl = if (relayEnabled) binding.etRelayUrl.text?.toString()?.trim().orEmpty() else ""
+        val roomCode = if (relayEnabled) binding.etRoomCode.text?.toString()?.trim().orEmpty() else ""
+
+        if (relayEnabled && relayUrl.isNotEmpty()) {
+            getSharedPreferences("screencast_prefs", Context.MODE_PRIVATE).edit()
+                .putString("relay_url", relayUrl)
+                .putString("room_code", roomCode)
+                .apply()
+        }
+
         val intent = Intent(this, ScreenCastService::class.java).apply {
             action = ScreenCastService.ACTION_START
             putExtra(ScreenCastService.EXTRA_RESULT_CODE, resultCode)
@@ -309,6 +345,8 @@ class MainActivity : AppCompatActivity() {
             putExtra(ScreenCastService.EXTRA_MODE, "auto")
             putExtra(ScreenCastService.EXTRA_HTTP_PORT, selectedPort)
             putExtra(ScreenCastService.EXTRA_DISPLAY_IP, selectedIp)
+            putExtra(ScreenCastService.EXTRA_RELAY_URL, relayUrl)
+            putExtra(ScreenCastService.EXTRA_ROOM_CODE, roomCode)
         }
         ContextCompat.startForegroundService(this, intent)
         isCasting = true
@@ -331,6 +369,9 @@ class MainActivity : AppCompatActivity() {
         binding.rgPreset.isEnabled = !isCasting
         binding.spinnerIp.isEnabled = !isCasting
         binding.etManualPort.isEnabled = !isCasting
+        binding.cbOnlineRelay.isEnabled = !isCasting
+        binding.etRelayUrl.isEnabled = !isCasting
+        binding.etRoomCode.isEnabled = !isCasting
     }
 
     private fun getScreenMetrics(): Triple<Int, Int, Int> {

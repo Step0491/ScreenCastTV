@@ -42,6 +42,8 @@ class ScreenCastService : Service() {
         const val EXTRA_HTTP_PORT = "http_port"
         const val EXTRA_DISPLAY_IP = "display_ip"
         const val EXTRA_UDP_TARGET = "udp_target" // optional "ip:port" for UDP direct
+        const val EXTRA_RELAY_URL = "relay_url"
+        const val EXTRA_ROOM_CODE = "room_code"
         const val EXTRA_STATUS_TEXT = "status_text"
         const val EXTRA_IS_RUNNING = "is_running"
 
@@ -56,6 +58,7 @@ class ScreenCastService : Service() {
     private var mjpegCaster: MjpegCaster? = null
     private var audioCaster: AudioCaster? = null
     private var udpStreamer: UdpStreamer? = null
+    private var relayClient: RelayClient? = null
     private var displayManager: DisplayManager? = null
 
     private var shortSide: Int = 1080
@@ -71,6 +74,8 @@ class ScreenCastService : Service() {
     private var httpPort: Int = 8080
     private var displayIp: String = "192.168.43.1"
     private var udpTarget: String = ""
+    private var relayUrl: String = ""
+    private var roomCode: String = ""
     private var activeEngine: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -103,6 +108,8 @@ class ScreenCastService : Service() {
                     ?.takeIf { it.isNotBlank() }
                     ?: NetworkUtils.getLocalIpAddress()
                 udpTarget = intent.getStringExtra(EXTRA_UDP_TARGET)?.trim().orEmpty()
+                relayUrl = intent.getStringExtra(EXTRA_RELAY_URL)?.trim().orEmpty()
+                roomCode = intent.getStringExtra(EXTRA_ROOM_CODE)?.trim().orEmpty()
                 startForegroundNotification()
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
                 @Suppress("DEPRECATION")
@@ -301,12 +308,39 @@ class ScreenCastService : Service() {
             }
         }
 
+        if (relayUrl.isNotEmpty() && roomCode.isNotEmpty()) {
+            relayClient = RelayClient(
+                relayBaseUrl = relayUrl,
+                roomCode = roomCode,
+                onConnected = {
+                    val caster = h264Caster
+                    val initSeg = caster?.currentInitSegment
+                    if (caster != null && initSeg != null) {
+                        relayClient?.sendH264Init(caster.currentCodecString, initSeg)
+                    }
+                    caster?.requestSyncFrame()
+                    val viewerUrl = RelayClient.buildViewerUrl(relayUrl, roomCode)
+                    emitStatus("Online attivo: $viewerUrl", true)
+                },
+                onNeedKeyframe = {
+                    h264Caster?.requestSyncFrame()
+                },
+                onSwitchMjpegRequested = {
+                    switchEngine("mjpeg")
+                },
+                onStatusMessage = { msg ->
+                    emitStatus(msg, true)
+                }
+            ).apply { start() }
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         ) {
-            audioCaster = AudioCaster(projection) { pcmBytes ->
-                webServer?.broadcastAudioPcm(pcmBytes)
+            audioCaster = AudioCaster(projection) { audioBytes ->
+                webServer?.broadcastAudioPcm(audioBytes)
+                relayClient?.sendAudioChunk(audioBytes)
             }.also { it.start() }
         }
 
@@ -331,7 +365,10 @@ class ScreenCastService : Service() {
             val mjpeg = MjpegCaster(
                 width = currentWidth,
                 height = currentHeight,
-                onFrame = { jpegBytes -> webServer?.pushMjpegFrame(jpegBytes) }
+                onFrame = { jpegBytes ->
+                    webServer?.pushMjpegFrame(jpegBytes)
+                    relayClient?.sendJpegFrame(jpegBytes)
+                }
             )
             val surface = mjpeg.start()
             mjpegCaster = mjpeg
@@ -346,9 +383,11 @@ class ScreenCastService : Service() {
                 bitrateBps = targetBitrate,
                 onInitSegment = { codec, initBytes ->
                     webServer?.broadcastH264Init(codec, initBytes)
+                    relayClient?.sendH264Init(codec, initBytes)
                 },
                 onMediaSegment = { segmentBytes, isKey ->
                     webServer?.broadcastH264Segment(segmentBytes, isKey)
+                    relayClient?.sendH264Segment(segmentBytes, isKey)
                 },
                 onRawAnnexB = { rawBytes ->
                     udpStreamer?.sendRawAnnexB(rawBytes)
@@ -383,6 +422,9 @@ class ScreenCastService : Service() {
 
         udpStreamer?.stop()
         udpStreamer = null
+
+        relayClient?.stop()
+        relayClient = null
 
         h264Caster?.stop()
         h264Caster = null

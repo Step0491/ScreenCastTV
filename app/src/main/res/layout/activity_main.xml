@@ -97,6 +97,58 @@
                 android:text="Aggiorna Lista IP"
                 android:textColor="#38BDF8"
                 android:textSize="13sp" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginVertical="8dp"
+                android:background="#263042" />
+
+            <CheckBox
+                android:id="@+id/cbOnlineRelay"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Trasmetti Online Ovunque (Relay 4G/5G/Router)"
+                android:textColor="#E2E8F0"
+                android:textSize="13sp" />
+
+            <LinearLayout
+                android:id="@+id/layoutRelayFields"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <EditText
+                    android:id="@+id/etRelayUrl"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_weight="2"
+                    android:background="@drawable/bg_input"
+                    android:hint="https://tuo-relay.onrender.com"
+                    android:inputType="textUri"
+                    android:paddingHorizontal="12dp"
+                    android:singleLine="true"
+                    android:textColor="#F1F5F9"
+                    android:textColorHint="#64748B"
+                    android:textSize="13sp" />
+
+                <EditText
+                    android:id="@+id/etRoomCode"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="0.8"
+                    android:background="@drawable/bg_input"
+                    android:hint="Stanza"
+                    android:inputType="text"
+                    android:paddingHorizontal="10dp"
+                    android:singleLine="true"
+                    android:textColor="#F1F5F9"
+                    android:textColorHint="#64748B"
+                    android:textSize="13sp" />
+            </LinearLayout>
         </LinearLayout>
 
         <!-- Card Modalità (Solo Giochi o Film) -->

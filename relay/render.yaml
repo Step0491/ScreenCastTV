@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: screencast-tv-relay
+    runtime: python
+    rootDir: relay
+    buildCommand: pip install -r requirements.txt
+    startCommand: python server.py
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
