@@ -148,7 +148,8 @@ class WebRtcCaster(
         val sth = SurfaceTextureHelper.create("WebRtcScreenThread", egl.eglBaseContext)
         surfaceTextureHelper = sth
 
-        val vSource = pcf.createVideoSource(capturer.isScreencast)
+        // Use Motion mode (isScreencast = false) in Games to bypass WebRTC screenshare pacing delay
+        val vSource = pcf.createVideoSource(!isGamesMode)
         videoSource = vSource
 
         capturer.initialize(sth, context, vSource.capturerObserver)
@@ -213,8 +214,8 @@ class WebRtcCaster(
             record.startRecording()
 
             audioThread = Thread({
-                val tmp = ByteArray(1920) // 10ms stereo chunk at 48kHz for minimal audio latency
-                val maxRingLagBytes = 7680 // Cap ring buffer lag at 40ms
+                val tmp = ByteArray(1920) // 10ms stereo chunk at 48kHz
+                val maxRingLagBytes = 3840 // Cap ring buffer lag at 20ms max
                 while (audioRunning.get()) {
                     val read = record.read(tmp, 0, tmp.size, AudioRecord.READ_BLOCKING)
                     if (read > 0) {
@@ -300,13 +301,13 @@ class WebRtcCaster(
             rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
             iceCandidatePoolSize = 4
-            pruneTurnPorts = true
+            turnPortPrunePolicy = PeerConnection.PortPrunePolicy.PRUNE_BASED_ON_PRIORITY
             enableDscp = true
             enableCpuOveruseDetection = false
             suspendBelowMinBitrate = false
             combinedAudioVideoBwe = true
             screencastMinBitrate = 600_000
-            audioJitterBufferMaxPackets = 10
+            audioJitterBufferMaxPackets = 4
             audioJitterBufferFastAccelerate = true
         }
 

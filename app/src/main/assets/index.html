@@ -126,12 +126,14 @@
 </div>
 
 <div id="waitOverlay">In attesa dello stream dalla stanza...</div>
-<video id="remoteVideo" autoplay playsinline></video>
+<video id="remoteVideo" autoplay playsinline muted></video>
+<audio id="remoteAudio" autoplay></audio>
 <div id="audioHint">Clicca qui per attivare l'audio</div>
 
 <script>
     (function () {
         var videoEl = document.getElementById('remoteVideo');
+        var audioEl = document.getElementById('remoteAudio');
         var roomGate = document.getElementById('roomGate');
         var roomInput = document.getElementById('roomInput');
         var joinBtn = document.getElementById('joinBtn');
@@ -191,12 +193,13 @@
             }
             videoEl.srcObject = null;
             videoEl.style.display = 'none';
+            audioEl.srcObject = null;
         }
 
         function unlockAudio() {
-            videoEl.muted = false;
+            audioEl.muted = false;
             audioHint.style.display = 'none';
-            var p = videoEl.play();
+            var p = audioEl.play();
             if (p && p.catch) p.catch(function () {});
         }
 
@@ -234,9 +237,8 @@
 
             pc.ontrack = function (event) {
                 waitOverlay.style.display = 'none';
-                videoEl.style.display = 'block';
 
-                // Zero jitter-buffer delay hints for low-latency gaming playback (video + audio)
+                // Zero jitter-buffer delay hints for near-zero latency gaming
                 if (event.receiver) {
                     if ('playoutDelayHint' in event.receiver) {
                         try { event.receiver.playoutDelayHint = 0; } catch (e) {}
@@ -246,23 +248,23 @@
                     }
                 }
 
-                var incomingStream = (event.streams && event.streams[0]) ? event.streams[0] : null;
-                if (incomingStream) {
-                    if (videoEl.srcObject !== incomingStream) {
-                        videoEl.srcObject = incomingStream;
-                    }
-                } else {
-                    var stream = videoEl.srcObject instanceof MediaStream ? videoEl.srcObject : new MediaStream();
-                    stream.addTrack(event.track);
-                    if (videoEl.srcObject !== stream) {
-                        videoEl.srcObject = stream;
+                // Decouple video and audio into separate media elements so Chromium never stalls video waiting for A/V lip-sync
+                if (event.track.kind === 'video') {
+                    videoEl.style.display = 'block';
+                    videoEl.muted = true;
+                    videoEl.srcObject = new MediaStream([event.track]);
+                    var vp = videoEl.play();
+                    if (vp && vp.catch) vp.catch(function () {});
+                } else if (event.track.kind === 'audio') {
+                    audioEl.srcObject = new MediaStream([event.track]);
+                    audioEl.muted = false;
+                    var ap = audioEl.play();
+                    if (ap && ap.catch) {
+                        ap.catch(function () {
+                            audioHint.style.display = 'block';
+                        });
                     }
                 }
-
-                videoEl.muted = true;
-                audioHint.style.display = 'block';
-                var p = videoEl.play();
-                if (p && p.catch) p.catch(function () {});
             };
 
             pc.onicecandidate = function (event) {

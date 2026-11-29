@@ -174,7 +174,7 @@
                     android:layout_height="wrap_content"
                     android:checked="true"
                     android:paddingVertical="6dp"
-                    android:text="Giochi 30 FPS (Latenza Minima · 2.5 Mbps)"
+                    android:text="Giochi 30 FPS (Zero Lag · 540p · 2.2 Mbps)"
                     android:textColor="#F1F5F9"
                     android:textSize="15sp" />
 
@@ -183,7 +183,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:paddingVertical="6dp"
-                    android:text="Giochi 60 FPS (Alta Fluidità · 4.0 Mbps)"
+                    android:text="Giochi 60 FPS (Alta Fluidità · 720p · 3.5 Mbps)"
                     android:textColor="#F1F5F9"
                     android:textSize="15sp" />
 

@@ -324,9 +324,9 @@ class MainActivity : AppCompatActivity() {
         val isGamesMode = checkedId != R.id.rbPresetFilm
 
         val (targetW, targetH, bitrate) = when (checkedId) {
-            R.id.rbPresetGames60 -> scaleToMaxSide(nativeW, nativeH, 1280, 4_000_000)
+            R.id.rbPresetGames60 -> scaleToMaxSide(nativeW, nativeH, 1280, 3_500_000)
             R.id.rbPresetFilm -> scaleToMaxSide(nativeW, nativeH, 1920, 5_000_000)
-            else -> scaleToMaxSide(nativeW, nativeH, 1280, 2_500_000)
+            else -> scaleToMaxSide(nativeW, nativeH, 960, 2_200_000)
         }
         val fps = if (checkedId == R.id.rbPresetGames60) 60 else 30
 
