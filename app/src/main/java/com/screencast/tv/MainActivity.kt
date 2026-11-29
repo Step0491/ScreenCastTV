@@ -19,6 +19,7 @@ import android.view.WindowManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.screencast.tv.databinding.ActivityMainBinding
@@ -76,6 +77,7 @@ class MainActivity : AppCompatActivity() {
         setupAddressEditors()
         refreshIpAddress()
         updateUiState("Pronto. Connetti il dispositivo alla stessa rete e apri l'URL.")
+        checkForUpdates(autoPrompt = true)
 
         binding.btnRefreshIp.setOnClickListener {
             refreshIpAddress()
@@ -112,7 +114,10 @@ class MainActivity : AppCompatActivity() {
         binding.etRoomCode.addTextChangedListener(watcher)
 
         val prefs = getSharedPreferences("screencast_prefs", Context.MODE_PRIVATE)
-        binding.etRelayUrl.setText(prefs.getString("relay_url", ""))
+        val savedRelay = prefs.getString("relay_url", "") ?: ""
+        binding.etRelayUrl.setText(
+            savedRelay.ifEmpty { "https://screencasttv.onrender.com" }
+        )
         val savedRoom = prefs.getString("room_code", "") ?: ""
         binding.etRoomCode.setText(
             savedRoom.ifEmpty { (1000..9999).random().toString() }
@@ -193,11 +198,13 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun checkForUpdates() {
-        binding.btnUpdate.isEnabled = false
-        binding.progressBarUpdate.visibility = View.VISIBLE
-        binding.progressBarUpdate.isIndeterminate = true
-        binding.tvUpdateStatus.text = "Controllo build su GitHub..."
+    private fun checkForUpdates(autoPrompt: Boolean = false) {
+        if (!autoPrompt) {
+            binding.btnUpdate.isEnabled = false
+            binding.progressBarUpdate.visibility = View.VISIBLE
+            binding.progressBarUpdate.isIndeterminate = true
+            binding.tvUpdateStatus.text = "Controllo build su GitHub..."
+        }
 
         uiScope.launch {
             val result = AppUpdater.checkForUpdate()
@@ -212,6 +219,18 @@ class MainActivity : AppCompatActivity() {
                         "Scarica e Aggiorna (build ${info.buildNumber})"
                     binding.tvUpdateStatus.text =
                         "Nuova versione disponibile: ${info.versionName} (attuale build ${BuildConfig.VERSION_CODE})"
+                    if (autoPrompt && !isFinishing && !isDestroyed) {
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Aggiornamento Disponibile")
+                            .setMessage(
+                                "È disponibile ${info.versionName} (build ${info.buildNumber}).\nVuoi scaricare e installare ora?"
+                            )
+                            .setPositiveButton("Aggiorna Ora") { _, _ ->
+                                startUpdateDownload(info)
+                            }
+                            .setNegativeButton("Più tardi", null)
+                            .show()
+                    }
                 } else {
                     pendingUpdateInfo = null
                     binding.progressBarUpdate.visibility = View.GONE
@@ -220,8 +239,10 @@ class MainActivity : AppCompatActivity() {
                         "App già aggiornata (build ${BuildConfig.VERSION_CODE} >= remota ${info.buildNumber})"
                 }
             }.onFailure { err ->
-                binding.progressBarUpdate.visibility = View.GONE
-                binding.tvUpdateStatus.text = "Errore controllo: ${err.message}"
+                if (!autoPrompt) {
+                    binding.progressBarUpdate.visibility = View.GONE
+                    binding.tvUpdateStatus.text = "Errore controllo: ${err.message}"
+                }
             }
         }
     }

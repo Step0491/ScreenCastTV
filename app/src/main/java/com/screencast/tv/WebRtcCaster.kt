@@ -66,6 +66,7 @@ class WebRtcCaster(
     private var ringReadPos = 0
     private var ringAvailable = 0
     private val ringLock = Any()
+    private var lastOfferRequestMs = 0L
 
     private val iceServers = listOf(
         PeerConnection.IceServer.builder("stun:stun.relay.metered.ca:80").createIceServer(),
@@ -108,7 +109,7 @@ class WebRtcCaster(
             }
             .createAudioDeviceModule()
 
-        val encoderFactory = DefaultVideoEncoderFactory(egl.eglBaseContext, true, true)
+        val encoderFactory = DefaultVideoEncoderFactory(egl.eglBaseContext, true, false)
         val decoderFactory = DefaultVideoDecoderFactory(egl.eglBaseContext)
 
         val pcf = PeerConnectionFactory.builder()
@@ -251,6 +252,10 @@ class WebRtcCaster(
 
     @Synchronized
     fun createOfferForPeer() {
+        val now = System.currentTimeMillis()
+        if (now - lastOfferRequestMs < 600L) return
+        lastOfferRequestMs = now
+
         val pcf = factory ?: return
         val vTrack = videoTrack ?: return
         val aTrack = audioTrack ?: return

@@ -13,9 +13,10 @@
         html, body {
             width: 100%;
             height: 100%;
-            background-color: #000000;
+            background-color: #0B0F15;
+            color: #F8FAFC;
             overflow: hidden;
-            font-family: sans-serif;
+            font-family: system-ui, -apple-system, sans-serif;
         }
         #remoteVideo {
             position: fixed;
@@ -25,15 +26,103 @@
             height: 100vh;
             object-fit: contain;
             background: #000000;
+            display: none;
+        }
+        #roomGate {
+            position: fixed;
+            inset: 0;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            background: #0B0F15;
+            padding: 20px;
+        }
+        .card {
+            width: 100%;
+            max-width: 380px;
+            background: #161B24;
+            border: 1px solid #263042;
+            border-radius: 16px;
+            padding: 24px;
+            text-align: center;
+        }
+        .card h1 {
+            font-size: 22px;
+            margin-bottom: 8px;
+            color: #F8FAFC;
+        }
+        .card p {
+            font-size: 13px;
+            color: #94A3B8;
+            margin-bottom: 18px;
+        }
+        .card input {
+            width: 100%;
+            height: 48px;
+            background: #0E1219;
+            border: 1px solid #2F3B52;
+            border-radius: 10px;
+            color: #F8FAFC;
+            font-size: 18px;
+            text-align: center;
+            letter-spacing: 3px;
+            outline: none;
+            margin-bottom: 14px;
+        }
+        .card input:focus {
+            border-color: #38BDF8;
+        }
+        .card button {
+            width: 100%;
+            height: 48px;
+            background: #0284C7;
+            border: none;
+            border-radius: 10px;
+            color: #FFFFFF;
+            font-size: 15px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .card button:hover {
+            background: #0369A1;
+        }
+        #audioHint {
+            position: fixed;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(22, 27, 36, 0.9);
+            border: 1px solid #2F3B52;
+            color: #F8FAFC;
+            padding: 10px 18px;
+            border-radius: 10px;
+            font-size: 14px;
+            display: none;
+            z-index: 20;
+            cursor: pointer;
         }
     </style>
 </head>
 <body>
+<div id="roomGate">
+    <div class="card">
+        <h1>ScreenCast TV</h1>
+        <p>Inserisci il codice stanza mostrato nell'app sullo smartphone</p>
+        <input id="roomInput" type="text" placeholder="es. 4821" autocomplete="off" />
+        <button id="joinBtn" type="button">Connetti alla Stanza</button>
+    </div>
+</div>
+
 <video id="remoteVideo" autoplay playsinline></video>
+<div id="audioHint">Clicca qui per attivare l'audio</div>
 
 <script>
     (function () {
         var videoEl = document.getElementById('remoteVideo');
+        var roomGate = document.getElementById('roomGate');
+        var roomInput = document.getElementById('roomInput');
+        var joinBtn = document.getElementById('joinBtn');
+        var audioHint = document.getElementById('audioHint');
 
         var iceServers = [
             { urls: "stun:stun.relay.metered.ca:80" },
@@ -62,17 +151,19 @@
         var ws = null;
         var pc = null;
         var pendingCandidates = [];
+        var activeRoom = '';
+        var isRelayHost = (window.location.protocol === 'https:' ||
+            window.location.hostname.indexOf('onrender.com') !== -1);
 
         function getQueryParam(name) {
             var match = new RegExp('[?&]' + name + '=([^&#]*)').exec(window.location.search);
-            return match ? decodeURIComponent(match[1]) : '';
+            return match ? decodeURIComponent(match[1]).trim() : '';
         }
 
         function buildWsUrl() {
-            var room = getQueryParam('room');
-            if (room) {
+            if (activeRoom) {
                 var wsProto = (window.location.protocol === 'https:') ? 'wss://' : 'ws://';
-                return wsProto + window.location.host + '/ws?room=' + encodeURIComponent(room) + '&role=viewer';
+                return wsProto + window.location.host + '/ws?room=' + encodeURIComponent(activeRoom) + '&role=viewer';
             }
             var host = window.location.hostname || '192.168.43.1';
             var httpPort = parseInt(window.location.port || '8080', 10);
@@ -88,15 +179,17 @@
             pendingCandidates = [];
         }
 
-        function unlockVideoPlayback() {
+        function unlockAudio() {
             videoEl.muted = false;
+            audioHint.style.display = 'none';
             var p = videoEl.play();
             if (p && p.catch) p.catch(function () {});
         }
 
-        document.addEventListener('click', unlockVideoPlayback);
-        document.addEventListener('keydown', unlockVideoPlayback);
-        document.addEventListener('touchstart', unlockVideoPlayback);
+        audioHint.addEventListener('click', unlockAudio);
+        document.addEventListener('click', unlockAudio);
+        document.addEventListener('keydown', unlockAudio);
+        document.addEventListener('touchstart', unlockAudio);
 
         function handleOffer(sdp) {
             closePeer();
@@ -106,21 +199,30 @@
             pc = new PeerConn({ iceServers: iceServers });
 
             pc.ontrack = function (event) {
-                if (event.streams && event.streams[0]) {
-                    videoEl.srcObject = event.streams[0];
+                videoEl.style.display = 'block';
+                var incomingStream = (event.streams && event.streams[0]) ? event.streams[0] : null;
+                if (incomingStream) {
+                    if (videoEl.srcObject !== incomingStream) {
+                        videoEl.srcObject = incomingStream;
+                    }
                 } else {
                     var stream = videoEl.srcObject instanceof MediaStream ? videoEl.srcObject : new MediaStream();
                     stream.addTrack(event.track);
-                    videoEl.srcObject = stream;
+                    if (videoEl.srcObject !== stream) {
+                        videoEl.srcObject = stream;
+                    }
                 }
-                videoEl.muted = false;
-                var p = videoEl.play();
-                if (p && p.catch) {
-                    p.catch(function () {
-                        // Fallback to muted autoplay if browser blocks unmuted autoplay
-                        videoEl.muted = true;
-                        videoEl.play().catch(function () {});
-                    });
+
+                if (videoEl.paused) {
+                    videoEl.muted = false;
+                    var p = videoEl.play();
+                    if (p && p.catch) {
+                        p.catch(function () {
+                            videoEl.muted = true;
+                            audioHint.style.display = 'block';
+                            videoEl.play().catch(function () {});
+                        });
+                    }
                 }
             };
 
@@ -160,11 +262,17 @@
         }
 
         function connectSignaling() {
+            roomGate.style.display = 'none';
+            videoEl.style.display = 'block';
+
             var wsUrl = buildWsUrl();
             ws = new WebSocket(wsUrl);
 
             ws.onopen = function () {
-                ws.send(JSON.stringify({ type: 'peer_ready' }));
+                // Only send peer_ready on local WebSocket; the online relay server emits it automatically
+                if (!activeRoom) {
+                    ws.send(JSON.stringify({ type: 'peer_ready' }));
+                }
             };
 
             ws.onmessage = function (event) {
@@ -198,7 +306,28 @@
             };
         }
 
-        connectSignaling();
+        function submitRoom() {
+            var code = (roomInput.value || '').trim();
+            if (!code) return;
+            activeRoom = code;
+            if (window.history && window.history.replaceState) {
+                window.history.replaceState(null, '', '?room=' + encodeURIComponent(code));
+            }
+            connectSignaling();
+        }
+
+        joinBtn.addEventListener('click', submitRoom);
+        roomInput.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') submitRoom();
+        });
+
+        activeRoom = getQueryParam('room');
+        if (isRelayHost && !activeRoom) {
+            roomGate.style.display = 'flex';
+            roomInput.focus();
+        } else {
+            connectSignaling();
+        }
     })();
 </script>
 </body>
