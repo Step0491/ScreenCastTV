@@ -70,10 +70,9 @@ class WebRtcCaster(
     private var lastOfferRequestMs = 0L
     private var remoteDescriptionSet = false
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
-    private var statsThread: Thread? = null
-    private val statsRunning = AtomicBoolean(false)
 
     private val iceServers = listOf(
+        PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
         PeerConnection.IceServer.builder("stun:stun.relay.metered.ca:80").createIceServer(),
         PeerConnection.IceServer.builder("turn:standard.relay.metered.ca:80")
             .setUsername("b561af680d91df9324a5c679")
@@ -103,7 +102,6 @@ class WebRtcCaster(
         val egl = EglBase.create()
         eglBase = egl
 
-        // Use safe mono hardware ADM input (supported on all Android devices) and inject internal audio
         val adm = JavaAudioDeviceModule.builder(context)
             .setSampleRate(48_000)
             .setUseStereoInput(false)
@@ -115,7 +113,8 @@ class WebRtcCaster(
             }
             .createAudioDeviceModule()
 
-        val encoderFactory = DefaultVideoEncoderFactory(egl.eglBaseContext, true, false)
+        // Passing null EglContext disables fragile Hardware TextureBuffer encoding and uses universal I420 ByteBuffer + SW fallback
+        val encoderFactory = DefaultVideoEncoderFactory(null, true, false)
         val decoderFactory = DefaultVideoDecoderFactory(egl.eglBaseContext)
 
         val pcf = PeerConnectionFactory.builder()
@@ -301,21 +300,13 @@ class WebRtcCaster(
 
             override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
                 when (newState) {
-                    PeerConnection.IceConnectionState.CHECKING ->
-                        onStateChanged("Connessione P2P in corso (ICE checking)...")
                     PeerConnection.IceConnectionState.CONNECTED,
-                    PeerConnection.IceConnectionState.COMPLETED -> {
+                    PeerConnection.IceConnectionState.COMPLETED ->
                         onStateChanged("Connesso WebRTC (${width}x${height})")
-                        startStatsMonitor()
-                    }
-                    PeerConnection.IceConnectionState.DISCONNECTED -> {
-                        stopStatsMonitor()
+                    PeerConnection.IceConnectionState.DISCONNECTED ->
                         onStateChanged("Ricevitore disconnesso, in attesa...")
-                    }
-                    PeerConnection.IceConnectionState.FAILED -> {
-                        stopStatsMonitor()
-                        onStateChanged("Connessione ICE fallita")
-                    }
+                    PeerConnection.IceConnectionState.FAILED ->
+                        onStateChanged("Connessione P2P fallita")
                     else -> {}
                 }
             }
@@ -346,14 +337,12 @@ class WebRtcCaster(
         videoSender = pc.addTrack(vTrack, listOf("SCREEN_STREAM"))
         pc.addTrack(aTrack, listOf("SCREEN_STREAM"))
 
-        // Unified Plan empty constraints: sendonly tracks are added above
         pc.createOffer(object : SdpObserver {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 if (desc == null) return
                 pc.setLocalDescription(object : SdpObserver {
                     override fun onCreateSuccess(p0: SessionDescription?) {}
                     override fun onSetSuccess() {
-                        onStateChanged("Offerta SDP inviata, attendo ricevitore...")
                         val json = JSONObject().apply {
                             put("type", "offer")
                             put("sdp", desc.description)
@@ -361,16 +350,12 @@ class WebRtcCaster(
                         sendSignaling(json)
                     }
                     override fun onCreateFailure(err: String?) {}
-                    override fun onSetFailure(err: String?) {
-                        onStateChanged("Errore local SDP: $err")
-                    }
+                    override fun onSetFailure(err: String?) {}
                 }, desc)
             }
 
             override fun onSetSuccess() {}
-            override fun onCreateFailure(error: String?) {
-                onStateChanged("Errore createOffer: $error")
-            }
+            override fun onCreateFailure(error: String?) {}
             override fun onSetFailure(error: String?) {}
         }, MediaConstraints())
     }
@@ -407,12 +392,9 @@ class WebRtcCaster(
                     pendingRemoteCandidates.clear()
                 }
                 configureBitrate()
-                onStateChanged("Answer ricevuta, negoziazione ICE...")
             }
             override fun onCreateFailure(err: String?) {}
-            override fun onSetFailure(err: String?) {
-                onStateChanged("Errore answer SDP: $err")
-            }
+            override fun onSetFailure(err: String?) {}
         }, desc)
     }
 
@@ -435,46 +417,7 @@ class WebRtcCaster(
         } catch (_: Exception) {}
     }
 
-    private fun startStatsMonitor() {
-        if (!statsRunning.compareAndSet(false, true)) return
-        statsThread = Thread({
-            while (statsRunning.get()) {
-                try {
-                    Thread.sleep(2000)
-                    val pc = peerConnection ?: continue
-                    val captured = videoCapturer?.numCapturedFrames ?: 0L
-                    pc.getStats { report ->
-                        var sentPackets = 0L
-                        var framesEncoded = 0L
-                        for (stat in report.statsMap.values) {
-                            if (stat.type == "outbound-rtp" &&
-                                stat.members["kind"]?.toString() == "video"
-                            ) {
-                                sentPackets = (stat.members["packetsSent"] as? Number)?.toLong() ?: 0L
-                                framesEncoded = (stat.members["framesEncoded"] as? Number)?.toLong() ?: 0L
-                            }
-                        }
-                        onStateChanged(
-                            "WebRTC (${width}x${height}) · Cap:$captured · Enc:$framesEncoded · Pkt:$sentPackets"
-                        )
-                    }
-                } catch (_: InterruptedException) {
-                    break
-                } catch (_: Exception) {}
-            }
-        }, "WebRtcStatsThread").apply { start() }
-    }
-
-    private fun stopStatsMonitor() {
-        statsRunning.set(false)
-        try {
-            statsThread?.interrupt()
-        } catch (_: Exception) {}
-        statsThread = null
-    }
-
     fun stop() {
-        stopStatsMonitor()
         audioRunning.set(false)
         try {
             internalAudioRecord?.stop()
