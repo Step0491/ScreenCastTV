@@ -24,7 +24,6 @@ import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpParameters
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpSender
-import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
@@ -49,7 +48,7 @@ class WebRtcCaster(
 
     private var eglBase: EglBase? = null
     private var factory: PeerConnectionFactory? = null
-    private var videoCapturer: ScreenCapturerAndroid? = null
+    private var videoCapturer: SafeScreenCapturer? = null
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var videoSource: VideoSource? = null
     private var videoTrack: VideoTrack? = null
@@ -73,6 +72,7 @@ class WebRtcCaster(
 
     private val iceServers = listOf(
         PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
+        PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
         PeerConnection.IceServer.builder("stun:stun.relay.metered.ca:80").createIceServer(),
         PeerConnection.IceServer.builder("turn:standard.relay.metered.ca:80")
             .setUsername("b561af680d91df9324a5c679")
@@ -125,7 +125,7 @@ class WebRtcCaster(
         factory = pcf
         adm.release()
 
-        val capturer = ScreenCapturerAndroid(
+        val capturer = SafeScreenCapturer(
             resultData,
             object : MediaProjection.Callback() {
                 override fun onStop() {
@@ -293,6 +293,7 @@ class WebRtcCaster(
         val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            iceCandidatePoolSize = 4
         }
 
         val pc = pcf.createPeerConnection(rtcConfig, object : PeerConnection.Observer {

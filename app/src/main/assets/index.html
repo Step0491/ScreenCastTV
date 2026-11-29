@@ -127,6 +127,7 @@
 
         var iceServers = [
             { urls: "stun:stun.l.google.com:19302" },
+            { urls: "stun:stun1.l.google.com:19302" },
             { urls: "stun:stun.relay.metered.ca:80" },
             {
                 urls: "turn:standard.relay.metered.ca:80",
@@ -173,12 +174,14 @@
             return 'ws://' + host + ':' + wsPort;
         }
 
-        function closePeer() {
+        function closePeer(clearQueue) {
             if (pc) {
                 try { pc.close(); } catch (e) {}
                 pc = null;
             }
-            pendingCandidates = [];
+            if (clearQueue) {
+                pendingCandidates = [];
+            }
         }
 
         function unlockAudio() {
@@ -194,11 +197,20 @@
         document.addEventListener('touchstart', unlockAudio);
 
         function handleOffer(sdp) {
-            closePeer();
+            closePeer(false);
             var PeerConn = window.RTCPeerConnection || window.webkitRTCPeerConnection;
             if (!PeerConn) return;
 
-            pc = new PeerConn({ iceServers: iceServers });
+            pc = new PeerConn({ iceServers: iceServers, iceCandidatePoolSize: 4 });
+
+            pc.oniceconnectionstatechange = function () {
+                if (!pc) return;
+                if (pc.iceConnectionState === 'failed') {
+                    if (ws && ws.readyState === 1) {
+                        ws.send(JSON.stringify({ type: 'peer_ready' }));
+                    }
+                }
+            };
 
             pc.ontrack = function (event) {
                 videoEl.style.display = 'block';
@@ -295,7 +307,7 @@
             };
 
             ws.onclose = function () {
-                closePeer();
+                closePeer(true);
                 setTimeout(connectSignaling, 1500);
             };
         }
