@@ -323,9 +323,9 @@ class MainActivity : AppCompatActivity() {
         val isGamesMode = binding.rgPreset.checkedRadioButtonId == R.id.rbPresetGames
 
         val (targetW, targetH, bitrate) = if (isGamesMode) {
-            scaleToMaxSide(nativeW, nativeH, 1280, 2_500_000)
+            scaleToMaxSide(nativeW, nativeH, 1280, 8_000_000)
         } else {
-            scaleToMaxSide(nativeW, nativeH, 1920, 3_800_000)
+            scaleToMaxSide(nativeW, nativeH, 1920, 10_000_000)
         }
         val fps = if (isGamesMode) 60 else 30
 

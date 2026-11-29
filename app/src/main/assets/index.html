@@ -141,6 +141,7 @@
         var iceServers = [
             { urls: "stun:stun.l.google.com:19302" },
             { urls: "stun:stun1.l.google.com:19302" },
+            { urls: "stun:stun2.l.google.com:19302" },
             { urls: "stun:stun.relay.metered.ca:80" },
             {
                 urls: "turn:standard.relay.metered.ca:80",
@@ -148,12 +149,12 @@
                 credential: "A+kBgNLZwU9c2zgb"
             },
             {
-                urls: "turn:standard.relay.metered.ca:80?transport=tcp",
+                urls: "turn:standard.relay.metered.ca:443",
                 username: "b561af680d91df9324a5c679",
                 credential: "A+kBgNLZwU9c2zgb"
             },
             {
-                urls: "turn:standard.relay.metered.ca:443",
+                urls: "turn:standard.relay.metered.ca:80?transport=tcp",
                 username: "b561af680d91df9324a5c679",
                 credential: "A+kBgNLZwU9c2zgb"
             },
@@ -215,7 +216,12 @@
             var PeerConn = window.RTCPeerConnection || window.webkitRTCPeerConnection;
             if (!PeerConn) return;
 
-            pc = new PeerConn({ iceServers: iceServers, iceCandidatePoolSize: 4 });
+            pc = new PeerConn({
+                iceServers: iceServers,
+                iceCandidatePoolSize: 4,
+                bundlePolicy: 'max-bundle',
+                rtcpMuxPolicy: 'require'
+            });
 
             pc.oniceconnectionstatechange = function () {
                 if (!pc) return;
@@ -229,6 +235,12 @@
             pc.ontrack = function (event) {
                 waitOverlay.style.display = 'none';
                 videoEl.style.display = 'block';
+
+                // Zero jitter-buffer delay hint for low-latency gaming playback
+                if (event.receiver && 'playoutDelayHint' in event.receiver) {
+                    try { event.receiver.playoutDelayHint = 0; } catch (e) {}
+                }
+
                 var incomingStream = (event.streams && event.streams[0]) ? event.streams[0] : null;
                 if (incomingStream) {
                     if (videoEl.srcObject !== incomingStream) {

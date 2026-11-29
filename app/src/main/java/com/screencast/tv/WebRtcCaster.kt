@@ -50,7 +50,8 @@ class WebRtcCaster(
     private class PeerSession(
         val peerId: String,
         val pc: PeerConnection,
-        val videoSender: RtpSender?
+        val videoSender: RtpSender?,
+        val audioSender: RtpSender?
     ) {
         @Volatile
         var remoteDescriptionSet = false
@@ -76,19 +77,21 @@ class WebRtcCaster(
     private var ringAvailable = 0
     private val ringLock = Any()
 
+    // Prioritize direct UDP STUN servers first, then UDP TURN, then TCP/TLS TURN fallback
     private val iceServers = listOf(
         PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
         PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
+        PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer(),
         PeerConnection.IceServer.builder("stun:stun.relay.metered.ca:80").createIceServer(),
         PeerConnection.IceServer.builder("turn:standard.relay.metered.ca:80")
             .setUsername("b561af680d91df9324a5c679")
             .setPassword("A+kBgNLZwU9c2zgb")
             .createIceServer(),
-        PeerConnection.IceServer.builder("turn:standard.relay.metered.ca:80?transport=tcp")
+        PeerConnection.IceServer.builder("turn:standard.relay.metered.ca:443")
             .setUsername("b561af680d91df9324a5c679")
             .setPassword("A+kBgNLZwU9c2zgb")
             .createIceServer(),
-        PeerConnection.IceServer.builder("turn:standard.relay.metered.ca:443")
+        PeerConnection.IceServer.builder("turn:standard.relay.metered.ca:80?transport=tcp")
             .setUsername("b561af680d91df9324a5c679")
             .setPassword("A+kBgNLZwU9c2zgb")
             .createIceServer(),
@@ -111,7 +114,7 @@ class WebRtcCaster(
         val adm = JavaAudioDeviceModule.builder(context)
             .setSampleRate(48_000)
             .setUseStereoInput(false)
-            .setUseLowLatency(false)
+            .setUseLowLatency(true)
             .setUseHardwareAcousticEchoCanceler(false)
             .setUseHardwareNoiseSuppressor(false)
             .setAudioRecordDataCallback { _, channelCount, _, audioBuffer ->
@@ -119,7 +122,8 @@ class WebRtcCaster(
             }
             .createAudioDeviceModule()
 
-        val encoderFactory = DefaultVideoEncoderFactory(null, true, false)
+        // Zero-copy GPU Texture hardware encoding (H.264 High Profile + VP8 HW) for 60 FPS gaming
+        val encoderFactory = DefaultVideoEncoderFactory(egl.eglBaseContext, true, true)
         val decoderFactory = DefaultVideoDecoderFactory(egl.eglBaseContext)
 
         val pcf = PeerConnectionFactory.builder()
@@ -286,8 +290,18 @@ class WebRtcCaster(
 
         val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
             iceCandidatePoolSize = 4
+            pruneTurnPorts = true
+            enableDscp = true
+            enableCpuOveruseDetection = false
+            suspendBelowMinBitrate = false
+            combinedAudioVideoBwe = true
+            screencastMinBitrate = 1_500_000
+            audioJitterBufferMaxPackets = 20
+            audioJitterBufferFastAccelerate = true
         }
 
         val pc = pcf.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
@@ -296,8 +310,9 @@ class WebRtcCaster(
             override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
                 when (newState) {
                     PeerConnection.IceConnectionState.CONNECTED,
-                    PeerConnection.IceConnectionState.COMPLETED ->
-                        onStateChanged("Connesso online (${peers.size} viewer · ${width}x${height})")
+                    PeerConnection.IceConnectionState.COMPLETED -> {
+                        reportConnectionRoute(peerId)
+                    }
                     PeerConnection.IceConnectionState.FAILED -> {
                         onStateChanged("Rinegoziazione P2P in corso...")
                         createOfferInternal(peerId, iceRestart = true)
@@ -330,11 +345,34 @@ class WebRtcCaster(
             override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {}
         }) ?: return
 
-        val sender = pc.addTrack(vTrack, listOf("SCREEN_STREAM"))
-        pc.addTrack(aTrack, listOf("SCREEN_STREAM"))
-        peers[peerId] = PeerSession(peerId, pc, sender)
+        val vSender = pc.addTrack(vTrack, listOf("SCREEN_STREAM"))
+        val aSender = pc.addTrack(aTrack, listOf("SCREEN_STREAM"))
+        peers[peerId] = PeerSession(peerId, pc, vSender, aSender)
 
         createOfferInternal(peerId, iceRestart = false)
+    }
+
+    private fun reportConnectionRoute(peerId: String) {
+        val session = peers[peerId] ?: return
+        session.pc.getStats { report ->
+            var route = "UDP STUN/P2P"
+            for (stat in report.statsMap.values) {
+                if (stat.type == "candidate-pair" && stat.members["nominated"] == true) {
+                    val localId = stat.members["localCandidateId"]?.toString()
+                    val localCand = localId?.let { report.statsMap[it] }
+                    val cType = localCand?.members?.get("candidateType")?.toString()
+                    val proto = localCand?.members?.get("protocol")?.toString()?.uppercase() ?: "UDP"
+                    route = when (cType) {
+                        "relay" -> "TURN Relay ($proto)"
+                        "srflx", "prflx" -> "UDP STUN Diretto"
+                        "host" -> "LAN Diretto ($proto)"
+                        else -> "$proto P2P"
+                    }
+                    break
+                }
+            }
+            onStateChanged("Connesso [$route] · ${peers.size} viewer · ${width}x${height} ${fps}fps")
+        }
     }
 
     private fun createOfferInternal(peerId: String, iceRestart: Boolean) {
@@ -347,18 +385,20 @@ class WebRtcCaster(
         session.pc.createOffer(object : SdpObserver {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 if (desc == null) return
+                val tunedSdp = tuneSdp(desc.description, bitrateBps / 1000)
+                val tunedDesc = SessionDescription(desc.type, tunedSdp)
                 session.pc.setLocalDescription(object : SdpObserver {
                     override fun onCreateSuccess(p0: SessionDescription?) {}
                     override fun onSetSuccess() {
                         val json = JSONObject().apply {
                             put("type", "offer")
-                            put("sdp", desc.description)
+                            put("sdp", tunedDesc.description)
                         }
                         sendToPeer(peerId, json)
                     }
                     override fun onCreateFailure(err: String?) {}
                     override fun onSetFailure(err: String?) {}
-                }, desc)
+                }, tunedDesc)
             }
 
             override fun onSetSuccess() {}
@@ -368,25 +408,38 @@ class WebRtcCaster(
     }
 
     private fun configureBitrate(session: PeerSession) {
-        val sender = session.videoSender ?: return
         try {
-            val params = sender.parameters
-            params.degradationPreference = if (isGamesMode) {
-                RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
-            } else {
-                RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+            session.videoSender?.let { sender ->
+                val params = sender.parameters
+                params.degradationPreference = if (isGamesMode) {
+                    RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+                } else {
+                    RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+                }
+                for (encoding in params.encodings) {
+                    encoding.minBitrateBps = 1_500_000
+                    encoding.maxBitrateBps = bitrateBps
+                    encoding.maxFramerate = fps
+                    encoding.bitratePriority = 4.0
+                    encoding.networkPriority = 3 // HIGH
+                }
+                sender.parameters = params
             }
-            for (encoding in params.encodings) {
-                encoding.maxBitrateBps = bitrateBps
-                encoding.maxFramerate = fps
+            session.audioSender?.let { aSender ->
+                val aParams = aSender.parameters
+                for (encoding in aParams.encodings) {
+                    encoding.maxBitrateBps = 128_000
+                    encoding.bitratePriority = 2.0
+                }
+                aSender.parameters = aParams
             }
-            sender.parameters = params
         } catch (_: Exception) {}
     }
 
     fun setRemoteAnswer(peerId: String, sdp: String) {
         val session = peers[peerId] ?: return
-        val desc = SessionDescription(SessionDescription.Type.ANSWER, sdp)
+        val tunedAnswer = tuneSdp(sdp, bitrateBps / 1000)
+        val desc = SessionDescription(SessionDescription.Type.ANSWER, tunedAnswer)
         session.pc.setRemoteDescription(object : SdpObserver {
             override fun onCreateSuccess(p0: SessionDescription?) {}
             override fun onSetSuccess() {
@@ -495,5 +548,57 @@ class WebRtcCaster(
             eglBase?.release()
         } catch (_: Exception) {}
         eglBase = null
+    }
+
+    companion object {
+        fun tuneSdp(sdp: String, maxBitrateKbps: Int): String {
+            val lines = sdp.split("\r\n").toMutableList()
+            var h264Payloads = mutableListOf<String>()
+            var opusPayload: String? = null
+            var videoMLineIdx = -1
+
+            for (i in lines.indices) {
+                val line = lines[i]
+                if (line.startsWith("m=video ")) {
+                    videoMLineIdx = i
+                } else if (line.startsWith("a=rtpmap:")) {
+                    val payload = line.substringAfter("a=rtpmap:").substringBefore(" ")
+                    if (line.contains("H264/90000", ignoreCase = true)) {
+                        h264Payloads.add(payload)
+                    } else if (line.contains("opus/48000", ignoreCase = true)) {
+                        opusPayload = payload
+                    }
+                }
+            }
+
+            // Prefer H.264 Hardware codec first in m=video line
+            if (videoMLineIdx >= 0 && h264Payloads.isNotEmpty()) {
+                val parts = lines[videoMLineIdx].split(" ").toMutableList()
+                if (parts.size > 3) {
+                    val header = parts.take(3)
+                    val codecs = parts.drop(3).toMutableList()
+                    val prioritized = h264Payloads.filter { codecs.contains(it) }
+                    val remaining = codecs.filter { !prioritized.contains(it) }
+                    lines[videoMLineIdx] = (header + prioritized + remaining).joinToString(" ")
+                }
+            }
+
+            // Inject high-quality bitrate parameters on video fmtp & stereo Opus on audio fmtp
+            val startKbps = (maxBitrateKbps / 2).coerceAtLeast(2500)
+            val minKbps = 1500
+            for (i in lines.indices) {
+                val line = lines[i]
+                if (line.startsWith("a=fmtp:")) {
+                    val payload = line.substringAfter("a=fmtp:").substringBefore(" ")
+                    if (h264Payloads.contains(payload) && !line.contains("x-google-start-bitrate")) {
+                        lines[i] = "$line;x-google-min-bitrate=$minKbps;x-google-start-bitrate=$startKbps;x-google-max-bitrate=$maxBitrateKbps"
+                    } else if (payload == opusPayload && !line.contains("maxaveragebitrate")) {
+                        lines[i] = "$line;stereo=1;sprop-stereo=1;maxaveragebitrate=128000;useinbandfec=1"
+                    }
+                }
+            }
+
+            return lines.joinToString("\r\n")
+        }
     }
 }
